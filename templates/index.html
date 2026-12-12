@@ -1,0 +1,142 @@
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Turics - Camera Monitor</title>
+
+    <style>
+        body {
+            margin: 0;
+            padding: 24px;
+            background: #111827;
+            color: #e5e7eb;
+            font-family: Arial, sans-serif;
+        }
+
+        h1 {
+            margin-bottom: 8px;
+        }
+
+        .subtitle {
+            color: #9ca3af;
+            margin-bottom: 24px;
+        }
+
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+            gap: 20px;
+        }
+
+        .panel {
+            background: #1f2937;
+            border-radius: 12px;
+            padding: 18px;
+        }
+
+        img {
+            width: 100%;
+            border-radius: 8px;
+            display: block;
+        }
+
+        .metric {
+            padding: 14px 0;
+            border-bottom: 1px solid #374151;
+        }
+
+        .metric:last-child {
+            border-bottom: none;
+        }
+
+        .value {
+            font-size: 26px;
+            font-weight: bold;
+            margin-top: 6px;
+        }
+
+        .label {
+            color: #9ca3af;
+            font-size: 14px;
+        }
+
+        @media (max-width: 750px) {
+            .layout {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Turics Camera Monitor</h1>
+    <div class="subtitle">Raspberry Pi 4 · IMX219 · LAN Streaming</div>
+
+    <div class="layout">
+        <section class="panel">
+            <h2>Camera Feed</h2>
+            <img src="/video_feed" alt="Camera stream">
+        </section>
+
+        <section class="panel">
+            <h2>System Metrics</h2>
+
+            <div class="metric">
+                <div class="label">Streaming FPS</div>
+                <div class="value" id="fps">--</div>
+            </div>
+
+            <div class="metric">
+                <div class="label">Capture + JPEG Latency</div>
+                <div class="value" id="latency">--</div>
+            </div>
+
+            <div class="metric">
+                <div class="label">Process RAM</div>
+                <div class="value" id="ram">--</div>
+            </div>
+
+            <div class="metric">
+                <div class="label">Process CPU</div>
+                <div class="value" id="cpu">--</div>
+            </div>
+
+            <div class="metric">
+                <div class="label">Total Frames</div>
+                <div class="value" id="frames">--</div>
+            </div>
+        </section>
+    </div>
+
+    <script>
+        async function updateMetrics() {
+            try {
+                const response = await fetch("/metrics");
+                const data = await response.json();
+
+                document.getElementById("fps").textContent =
+                    data.fps + " FPS";
+
+                document.getElementById("latency").textContent =
+                    data.processing_ms + " ms";
+
+                document.getElementById("ram").textContent =
+                    data.ram_mb + " MB";
+
+                document.getElementById("cpu").textContent =
+                    data.cpu_percent + " %";
+
+                document.getElementById("frames").textContent =
+                    data.frame_count.toLocaleString();
+            } catch (error) {
+                console.error("Metrics update failed:", error);
+            }
+        }
+
+        updateMetrics();
+        setInterval(updateMetrics, 1000);
+    </script>
+</body>
+</html>
