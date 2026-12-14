@@ -1,5 +1,7 @@
 """Serial link to the Arduino that drives the launcher.
 
+[입력] Arduino 스케치에서 아래 명령을 모두 구현해야 함 (각도 부호: 오른쪽 +, 위 +)
+
 Protocol (one ASCII line each, '\\n' terminated)
 
   Pi -> Arduino

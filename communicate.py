@@ -22,26 +22,28 @@ from turics.scan import Scanner, fine_aim
 
 # ============================================================
 # 1. Configuration
+#    [입력] 표시 = 실제 장비에 맞게 직접 넣어야 하는 값 (grep "\[입력\]")
+#    [조정] 표시 = 테스트해 보고 필요하면 바꾸는 값
 # ============================================================
 
 IMG_W, IMG_H = 320, 240          # camera
-IN_W, IN_H = 256, 192            # network input (4:3, multiple of 32)
+IN_W, IN_H = 256, 192            # [조정] 모델 입력. 20ms 넘으면 224, 160 (32의 배수)
 
 MODEL_DIR = "yolo11n_cup_ncnn_model"
-USE_INT8 = False                 # True after tools/quantize_int8.sh
+USE_INT8 = False                 # [조정] tools/quantize_int8.sh 실행 후 True
 NCNN_THREADS = 4
 
-CONF = 0.40
+CONF = 0.40                      # [조정] 컵 탐지 기준. 오탐 많으면 올림, 놓치면 내림
 IOU_THRESHOLD = 0.45
 MAX_DET = 10
 
-SERIAL_PORT = "/dev/ttyACM0"
-SERIAL_BAUD = 115200
+SERIAL_PORT = "/dev/ttyACM0"     # [입력] Arduino 포트 (ls /dev/ttyACM* /dev/ttyUSB*)
+SERIAL_BAUD = 115200             # [입력] Arduino Serial.begin() 값과 같게
 JPEG_QUALITY = 80
 REPORT_INTERVAL = 1.0
 
-HFOV_DEG = 62.2
-VFOV_DEG = 48.8
+HFOV_DEG = 62.2                  # [입력] 카메라 가로 시야각 (IMX219 v2 = 62.2)
+VFOV_DEG = 48.8                  # [입력] 카메라 세로 시야각 (IMX219 v2 = 48.8)
 CENTER_X, CENTER_Y = IMG_W / 2, IMG_H / 2
 FX = CENTER_X / math.tan(math.radians(HFOV_DEG / 2))
 FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
@@ -49,36 +51,36 @@ FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
 # "fixed": camera does not move. Every frame: pick the odd-coloured cup among
 #          the cups in view and send "T,<angle_x>,<angle_y>" (or "N" if none).
 # "scan" : 360-degree launcher with pan/tilt motors (scan -> aim -> fire).
-MODE = "fixed"
+MODE = "fixed"                   # [입력] 회전/틸트 장치 있으면 "scan"
 
 # Launcher / scan
-SCAN_DEG_PER_S = 60.0        # only used if the Arduino sends no P,<pan> lines
+SCAN_DEG_PER_S = 60.0        # [입력] 스캔 회전 속도(deg/s). Arduino가 P,각도를 안 보낼 때만 사용
 SCAN_TURN_DEG = 365.0        # a little over one turn so the seam is covered
 # Tilt rows scanned one after another. Camera VFOV is 48.8 deg, so rows
 # ~40 deg apart overlap a little. One row [0.0] if all cups fit in the view.
-SCAN_TILTS = [-25.0, 15.0]
+SCAN_TILTS = [-25.0, 15.0]   # [입력] 스캔할 틸트 단. 컵이 한 화면 높이 안이면 [0.0]
 ROW_SETTLE_S = 0.6           # time to move tilt between rows
-AIM_TOL_DEG = 0.7            # fire when |error| below this on both axes
+AIM_TOL_DEG = 0.7            # [조정] fire when |error| below this on both axes
 AIM_GAIN = 0.8               # fraction of the measured error sent per step
 AIM_SETTLE_S = 0.15          # wait after each correction (motion blur)
 AIM_TIMEOUT_S = 4.0
 GOTO_TIMEOUT_S = 6.0
-EXPOSURE_US = 4000           # short exposure against blur while rotating
+EXPOSURE_US = 4000           # [조정] 노출(us). 화면이 어두우면 늘림 (대신 회전 중 번짐)
 CAPTURE_LAG_S = 0.010        # capture_array() return -> mid-exposure
 
 # Shot (ballistics with air drag, turics/ballistics.py)
-CUP_DIAMETER_M = 0.09        # ultrasonic hits the cup's near wall -> add radius
-CUP_HEIGHT_M = 0.12          # camera aims at the cup's middle; rim is +h/2
-BALL_CD = 0.45               # fit after test shots
-LAUNCH_ANGLES = range(25, 71, 5)
+CUP_DIAMETER_M = 0.09        # [입력] 컵 입구 지름(m). ultrasonic hits the cup's near wall -> add radius
+CUP_HEIGHT_M = 0.12          # [입력] 컵 높이(m). camera aims at the cup's middle; rim is +h/2
+BALL_CD = 0.45               # [조정] 공기저항 계수. 계속 짧으면 내리고 길면 올림
+LAUNCH_ANGLES = range(25, 71, 5)  # [입력] 틸트가 실제로 갈 수 있는 발사각 범위(deg)
 MIN_ENTRY_DEG = 35.0         # ball must drop into the cup this steeply
 # Two DC-motor wheels; both run at the same rpm (different rpm = side spin)
-WHEEL_DIAMETER_M = 0.065
-WHEEL_EFF = 0.80             # ball speed / rim speed; fit with fit_efficiency()
-WHEEL_RPM_MAX = 12000
+WHEEL_DIAMETER_M = 0.065     # [입력] 발사 바퀴 지름(m)
+WHEEL_EFF = 0.80             # [입력] 효율. 시험 발사 후 TwoWheelLauncher.fit_efficiency()로 구함
+WHEEL_RPM_MAX = 12000        # [입력] 모터 최대 RPM
 V_MAX = 10.0                 # cap on ball speed (m/s)
 # Optional measured (rpm, ball speed m/s) table; overrides WHEEL_EFF if >= 2
-SPEED_CAL = []
+SPEED_CAL = []               # [조정] 예: [(1000, 2.7), (1700, 4.6), (2300, 6.3)]
 
 DEG_PER_PX = HFOV_DEG / IMG_W
 
