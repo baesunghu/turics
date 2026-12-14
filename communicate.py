@@ -97,6 +97,43 @@ app = Flask(__name__)
 frame_lock = threading.Lock()
 latest_vis = None          # raw frame + overlays; JPEG encoded in the HTTP thread
 status = {"state": "INIT", "info": ""}
+viewer_lock = threading.Lock()
+viewer_count = 0           # web viewers; 0 -> skip drawing overlays
+
+
+class FrameGrabber:
+    """Capture thread (from nemong0428/turics fix): keeps only the newest frame,
+    so the tracking loop never waits on the camera while inference runs."""
+
+    def __init__(self, cam):
+        self.cam = cam
+        self.cond = threading.Condition()
+        self.frame, self.t_cap, self.id = None, 0.0, 0
+        self.error = None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while self.error is None:
+            try:
+                f = self.cam.capture_array()
+            except Exception as e:
+                self.error = e
+                with self.cond:
+                    self.cond.notify_all()
+                break
+            t = time.monotonic() - CAPTURE_LAG_S
+            with self.cond:
+                self.frame, self.t_cap, self.id = f, t, self.id + 1
+                self.cond.notify_all()
+
+    def get(self, last_id):
+        """Block until a frame newer than last_id arrives -> (frame, t_cap, id)."""
+        with self.cond:
+            while self.id == last_id and self.error is None:
+                self.cond.wait(1.0)
+            if self.error is not None:
+                raise RuntimeError(f"camera capture failed: {self.error}")
+            return self.frame, self.t_cap, self.id
 
 HTML_PAGE = """<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8">
 <title>Turics Launcher</title><style>body{background:#111;color:#eee;
@@ -175,9 +212,10 @@ def tracker_worker():
     time.sleep(1)
     for _ in range(3):
         detector(cam.capture_array())  # warm-up
+    grab = FrameGrabber(cam)
 
     if MODE == "fixed":
-        return fixed_worker(cam)
+        return fixed_worker(cam, grab)
 
     scanner = Scanner()
     target = None
@@ -196,10 +234,10 @@ def tracker_worker():
         print(f"[State] {s} {info}")
 
     set_state("SCAN")
+    fid = 0
     try:
         while True:
-            frame = cam.capture_array()
-            t_cap = time.monotonic() - CAPTURE_LAG_S
+            frame, t_cap, fid = grab.get(fid)
             t0 = time.perf_counter()
             dets = detector(frame)
             add_colors(frame, dets)
@@ -273,8 +311,10 @@ def tracker_worker():
                 if state == "AIM" and now - t_state > AIM_TIMEOUT_S:
                     set_state("IDLE", "aim timeout")
 
-            with frame_lock:
-                latest_vis = draw(frame, dets, pan, tilt)
+            if viewer_count:
+                vis = draw(frame, dets, pan, tilt)
+                with frame_lock:
+                    latest_vis = vis
 
             if now - t_report >= REPORT_INTERVAL and times:
                 print(f"[{len(times) / (now - t_report):.1f} FPS] INFER+POST "
@@ -288,15 +328,16 @@ def tracker_worker():
         cam.close()
         link.close()
 
-def fixed_worker(cam):
+def fixed_worker(cam, grab):
     """Camera does not move: odd cup among the cups in view, every frame."""
     global latest_vis
     selector = OddCupSelector()
     status.update(state="FIXED", info="")
     times, t_report = [], time.monotonic()
+    fid = 0
     try:
         while True:
-            frame = cam.capture_array()
+            frame, _, fid = grab.get(fid)
             t0 = time.perf_counter()
             dets = detector(frame)
             target, _ = selector.select(frame, dets)   # also fills d["color"]
@@ -308,12 +349,13 @@ def fixed_worker(cam):
                 ax, ay = calculate_angles(*target["center"])
                 link._send(f"T,{ax:.2f},{ay:.2f}")
                 status["info"] = f"cups {len(dets)} target X:{ax:+.1f} Y:{ay:+.1f}"
-            vis = draw(frame, dets, 0.0, 0.0)
-            if target is not None:
-                x1, y1, x2, y2 = target["xyxy"]
-                cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 0, 255), 2)
-            with frame_lock:
-                latest_vis = vis
+            if viewer_count:
+                vis = draw(frame, dets, 0.0, 0.0)
+                if target is not None:
+                    x1, y1, x2, y2 = target["xyxy"]
+                    cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 0, 255), 2)
+                with frame_lock:
+                    latest_vis = vis
             now = time.monotonic()
             if now - t_report >= REPORT_INTERVAL and times:
                 print(f"[{len(times) / (now - t_report):.1f} FPS] INFER+POST "
@@ -347,17 +389,24 @@ def scan_again():
 @app.route("/video_feed")
 def video_feed():
     def gen():
+        global viewer_count
+        with viewer_lock:
+            viewer_count += 1
         last = None
-        while True:
-            with frame_lock:
-                vis = latest_vis
-            if vis is None or vis is last:
-                time.sleep(0.02)
-                continue
-            last = vis
-            ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-            if ok:
-                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
+        try:
+            while True:
+                with frame_lock:
+                    vis = latest_vis
+                if vis is None or vis is last:
+                    time.sleep(0.02)
+                    continue
+                last = vis
+                ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                if ok:
+                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
+        finally:
+            with viewer_lock:
+                viewer_count -= 1
     return Response(gen(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
 
