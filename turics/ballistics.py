@@ -177,3 +177,32 @@ class SpeedCalibration:
             i += 1
         (v0, c0), (v1, c1) = p[i - 1], p[i]
         return c0 + (c1 - c0) * (v - v0) / (v1 - v0)
+
+
+class TwoWheelLauncher:
+    """Ball squeezed between two counter-rotating wheels (DC motors).
+
+    exit speed  v  ~= eff * (rim speed L + rim speed R) / 2
+    side spin   w  ~= (rim L - rim R) / ball diameter   -> curves sideways,
+                    so both wheels get the SAME rpm.
+    eff (0.6-0.95) covers slip and ball compression: fit it from test shots
+    (fit_efficiency) - one number, much easier than a full speed table.
+    """
+
+    def __init__(self, wheel_diameter_m=0.065, eff=0.80, rpm_max=12000):
+        self.d = wheel_diameter_m
+        self.eff = eff
+        self.rpm_max = rpm_max
+
+    def rpm_for(self, v):
+        rim = v / self.eff
+        return rim / (math.pi * self.d) * 60.0
+
+    def speed_for(self, rpm):
+        return rpm / 60.0 * math.pi * self.d * self.eff
+
+    @staticmethod
+    def fit_efficiency(wheel_diameter_m, shots):
+        """shots: [(rpm, measured ball speed m/s), ...] -> eff (least squares)."""
+        rims = [r / 60.0 * math.pi * wheel_diameter_m for r, _ in shots]
+        return sum(r * v for r, (_, v) in zip(rims, shots)) / sum(r * r for r in rims)

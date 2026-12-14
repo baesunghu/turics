@@ -8,8 +8,8 @@ Protocol (one ASCII line each, '\\n' terminated)
     G,<az>,<el>       go to absolute pan azimuth / tilt (deg) and hold
     A,<dpan>,<dtilt>  relative correction (deg), for fine aiming
     U                 measure ultrasonic distance now
-    F,<speed>         fire one ball at this launcher command (after
-                      SpeedCalibration; m/s if not calibrated)
+    F,<rpm>           spin BOTH wheels to this rpm (closed loop), wait until
+                      both are within ~1% and steady, then feed one ball
     H                 halt
 
   fixed mode (camera does not move), every frame:

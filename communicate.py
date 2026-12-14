@@ -15,7 +15,7 @@ from flask import Flask, Response, render_template_string
 from picamera2 import Picamera2
 
 from turics.color_select import OddCupSelector, cup_color
-from turics.ballistics import Ball, SpeedCalibration, plan_shot
+from turics.ballistics import Ball, SpeedCalibration, TwoWheelLauncher, plan_shot
 from turics.detector import FastDetector
 from turics.link import LauncherLink
 from turics.scan import Scanner, fine_aim
@@ -72,8 +72,12 @@ CUP_HEIGHT_M = 0.12          # camera aims at the cup's middle; rim is +h/2
 BALL_CD = 0.45               # fit after test shots
 LAUNCH_ANGLES = range(25, 71, 5)
 MIN_ENTRY_DEG = 35.0         # ball must drop into the cup this steeply
-V_MAX = 10.0                 # launcher's maximum ball speed (m/s)
-# measured (launcher command, ball speed m/s) pairs; empty -> send m/s
+# Two DC-motor wheels; both run at the same rpm (different rpm = side spin)
+WHEEL_DIAMETER_M = 0.065
+WHEEL_EFF = 0.80             # ball speed / rim speed; fit with fit_efficiency()
+WHEEL_RPM_MAX = 12000
+V_MAX = 10.0                 # cap on ball speed (m/s)
+# Optional measured (rpm, ball speed m/s) table; overrides WHEEL_EFF if >= 2
 SPEED_CAL = []
 
 DEG_PER_PX = HFOV_DEG / IMG_W
@@ -131,6 +135,7 @@ def draw(frame, dets, pan, tilt):
 rescan = threading.Event()
 ball = Ball(cd=BALL_CD)
 speed_cal = SpeedCalibration(SPEED_CAL) if len(SPEED_CAL) >= 2 else None
+wheels = TwoWheelLauncher(WHEEL_DIAMETER_M, WHEEL_EFF, WHEEL_RPM_MAX)
 
 
 def plan_and_tilt(az, el):
@@ -146,9 +151,12 @@ def plan_and_tilt(az, el):
     if shot is None:
         print(f"[Shot] no solution for D={d:.2f} m el={el:+.1f}")
         return None
-    cmd = speed_cal.command_for(shot["v0"]) if speed_cal else shot["v0"]
+    cmd = speed_cal.command_for(shot["v0"]) if speed_cal else wheels.rpm_for(shot["v0"])
+    if cmd > WHEEL_RPM_MAX:
+        print(f"[Shot] needs {cmd:.0f} rpm > max {WHEEL_RPM_MAX}")
+        return None
     info = (f"D {d:.2f}m el {el:+.1f} -> launch {shot['theta_deg']:.0f}deg "
-            f"{shot['v0']:.2f}m/s (cmd {cmd:.1f}) entry {shot['entry_deg']:.0f}deg")
+            f"{shot['v0']:.2f}m/s ({cmd:.0f} rpm) entry {shot['entry_deg']:.0f}deg")
     print("[Shot]", info)
     link.goto(az, shot["theta_deg"])
     return {"command": cmd, "info": info}
