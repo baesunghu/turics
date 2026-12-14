@@ -9,7 +9,7 @@ Two modes
   * target colour known  (TARGET_HSV set)  -> closest cup to that colour
   * unknown              (TARGET_HSV None) -> cup farthest from the median
                                               colour of all cups (outlier)
-Unknown colour: once the odd cup has been found clearly (>=3 cups) for
+Optional (learn_frames > 0, off by default): once the odd cup has been found clearly (>=3 cups) for
 `learn_frames` consecutive frames, its colour is memorised and used like a
 known target, so tracking still works when only 1-2 cups are visible.
 A temporal term keeps the choice stable: the cup near the previous target gets
@@ -52,7 +52,7 @@ def _feature(c):
 
 class OddCupSelector:
     def __init__(self, target_hsv=None, min_margin=0.08, stick_px=40.0,
-                 stick_bonus=0.06, learn_frames=15, learn_rate=0.05):
+                 stick_bonus=0.06, learn_frames=0, learn_rate=0.05):
         """target_hsv: (hue_deg 0..360, sat 0..1, val 0..1) or None."""
         self.target = _feature(target_hsv) if target_hsv is not None else None
         self.min_margin = min_margin
@@ -115,6 +115,8 @@ class OddCupSelector:
 
     def _learn(self, f):
         """Memorise the odd cup's colour after a stable streak, then track it."""
+        if not self.learn_frames:  # 0 = decide per frame only, no memory
+            return
         self._streak += 1
         self._acc = f if self._acc is None else 0.8 * self._acc + 0.2 * f
         if self._streak >= self.learn_frames:

@@ -34,7 +34,7 @@ IOU_THRESHOLD = 0.45
 MAX_DET = 10
 
 # Target cup colour. None = "the one that differs from the others"
-# (its colour is learned automatically once seen among >=3 cups).
+# Decided per frame from the cups in view (no colour memory).
 # Example for a red cup: (0, 0.6, 0.6)   (hue deg, sat 0..1, val 0..1)
 TARGET_HSV = None
 
