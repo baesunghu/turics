@@ -224,3 +224,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# training artefacts
+runs/
+datasets/
+yolo11n-cup-*.yaml
