@@ -14,7 +14,7 @@ import numpy as np
 from flask import Flask, Response, render_template_string
 from picamera2 import Picamera2
 
-from turics.color_select import cup_color
+from turics.color_select import OddCupSelector, cup_color
 from turics.detector import FastDetector
 from turics.link import LauncherLink
 from turics.scan import Scanner, fine_aim
@@ -44,6 +44,11 @@ VFOV_DEG = 48.8
 CENTER_X, CENTER_Y = IMG_W / 2, IMG_H / 2
 FX = CENTER_X / math.tan(math.radians(HFOV_DEG / 2))
 FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
+
+# "fixed": camera does not move. Every frame: pick the odd-coloured cup among
+#          the cups in view and send "T,<angle_x>,<angle_y>" (or "N" if none).
+# "scan" : 360-degree launcher with pan/tilt motors (scan -> aim -> fire).
+MODE = "fixed"
 
 # Launcher / scan
 SCAN_DEG_PER_S = 60.0        # only used if the Arduino sends no P,<pan> lines
@@ -126,6 +131,9 @@ def tracker_worker():
     time.sleep(1)
     for _ in range(3):
         detector(cam.capture_array())  # warm-up
+
+    if MODE == "fixed":
+        return fixed_worker(cam)
 
     scanner = Scanner()
     target = None
@@ -223,6 +231,46 @@ def tracker_worker():
         cam.stop()
         cam.close()
         link.close()
+
+def fixed_worker(cam):
+    """Camera does not move: odd cup among the cups in view, every frame."""
+    global latest_vis
+    selector = OddCupSelector()
+    status.update(state="FIXED", info="")
+    times, t_report = [], time.monotonic()
+    try:
+        while True:
+            frame = cam.capture_array()
+            t0 = time.perf_counter()
+            dets = detector(frame)
+            target, _ = selector.select(frame, dets)   # also fills d["color"]
+            times.append((time.perf_counter() - t0) * 1000)
+            if target is None:
+                link._send("N")
+                status["info"] = f"cups {len(dets)}: no target"
+            else:
+                ax, ay = calculate_angles(*target["center"])
+                link._send(f"T,{ax:.2f},{ay:.2f}")
+                status["info"] = f"cups {len(dets)} target X:{ax:+.1f} Y:{ay:+.1f}"
+            vis = draw(frame, dets, 0.0, 0.0)
+            if target is not None:
+                x1, y1, x2, y2 = target["xyxy"]
+                cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 0, 255), 2)
+            with frame_lock:
+                latest_vis = vis
+            now = time.monotonic()
+            if now - t_report >= REPORT_INTERVAL and times:
+                print(f"[{len(times) / (now - t_report):.1f} FPS] INFER+POST "
+                      f"{statistics.fmean(times):.1f}ms (p95 {np.percentile(times, 95):.1f}) "
+                      f"| {status['info']}")
+                times, t_report = [], now
+    except Exception as e:
+        print(f"[Tracker Error] {type(e).__name__}: {e}")
+    finally:
+        cam.stop()
+        cam.close()
+        link.close()
+
 
 # ============================================================
 # 4. Flask (JPEG encoding happens here, off the tracking loop)

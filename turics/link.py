@@ -10,6 +10,10 @@ Protocol (one ASCII line each, '\\n' terminated)
     F                 fire one ball
     H                 halt
 
+  fixed mode (camera does not move), every frame:
+    T,<ax>,<ay>       odd cup's angle from the image centre (deg, +x right, +y up)
+    N                 no target in view
+
   Arduino -> Pi
     P,<pan>,<tilt>    current pan and tilt angles (deg), >= 50 Hz
     D                 arrived at the G target
