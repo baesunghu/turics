@@ -1,8 +1,10 @@
 """Scan-then-aim logic for a 360-degree ping-pong launcher.
 
-1. SCAN : the base rotates once. Every detection is converted to a world
-          azimuth (base pan angle at capture time + angle inside the image)
-          and merged into a "cup" cluster (same cup seen in many frames).
+1. SCAN : the base rotates once per tilt row (several rows when the cups
+          span more than the camera's vertical field of view). Every
+          detection is converted to world azimuth / elevation
+          (pan/tilt at capture time + angle inside the image) and merged
+          into a "cup" cluster (same cup seen in many frames / rows).
 2. PICK : after a full turn, the cluster whose colour differs most from the
           other clusters is the target (decided from that turn only).
 3. AIM  : the base goes to the target azimuth, then fine-aims on the live
@@ -61,30 +63,38 @@ class Scanner:
     def reset(self):
         self.__init__(self.merge_deg, self.min_hits, self.min_margin)
 
-    def update(self, pan_deg, dets, angles_fn, deg_per_px):
-        """pan_deg: base angle at the frame's capture time.
+    def new_row(self):
+        """Call when the tilt row changes: rotation is counted per row."""
+        self.travel = 0.0
+        self._last_pan = None
+
+    def update(self, pan_deg, dets, angles_fn, deg_per_px, tilt_deg=0.0):
+        """pan_deg / tilt_deg: launcher angles at the frame's capture time.
         dets: detections with 'center', 'xyxy', 'color'.
         Returns accumulated rotation (deg) so the caller knows when 360 is done."""
         if self._last_pan is None:
-            self.start_pan = self._last_pan = pan_deg
+            self._last_pan = pan_deg
+            if self.start_pan is None:
+                self.start_pan = pan_deg
         self.travel += abs(wrap180(pan_deg - self._last_pan))
         self._last_pan = pan_deg
 
         for d in dets:
             ax, ay = angles_fn(*d["center"])
             az = (pan_deg + ax) % 360.0
+            el = tilt_deg + ay
             w_deg = (d["xyxy"][2] - d["xyxy"][0]) * deg_per_px
             gate = self.merge_deg if self.merge_deg is not None else max(2.0, 0.6 * w_deg)
             feat = _feature(d["color"])
             best, best_gap = None, gate
             for t in self.tracks:
-                gap = abs(wrap180(az - t.az))
+                gap = math.hypot(wrap180(az - t.az), el - t.el)
                 if gap < best_gap:
                     best, best_gap = t, gap
             if best is None:
-                best = CupTrack(az, ay)
+                best = CupTrack(az, el)
                 self.tracks.append(best)
-            best.add(az, ay, feat, w_deg)
+            best.add(az, el, feat, w_deg)
         return self.travel
 
     def cups(self):

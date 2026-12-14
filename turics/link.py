@@ -3,14 +3,15 @@
 Protocol (one ASCII line each, '\\n' terminated)
 
   Pi -> Arduino
-    S                 start scanning: rotate continuously at a constant speed
+    S,<tilt>          start one scan turn at this tilt: rotate continuously
+                      at a constant speed (Pi sends H when the turn is done)
     G,<az>,<el>       go to absolute pan azimuth / tilt (deg) and hold
     A,<dpan>,<dtilt>  relative correction (deg), for fine aiming
     F                 fire one ball
     H                 halt
 
   Arduino -> Pi
-    P,<pan_deg>       current pan angle, as often as possible (>= 50 Hz)
+    P,<pan>,<tilt>    current pan and tilt angles (deg), >= 50 Hz
     D                 arrived at the G target
 
 If the Arduino never sends P lines, the pan angle is estimated from time
@@ -27,7 +28,8 @@ import serial
 class LauncherLink:
     def __init__(self, port, baud=115200, scan_deg_per_s=60.0):
         self.scan_speed = scan_deg_per_s
-        self.hist = deque(maxlen=512)   # (t, pan)
+        self.hist = deque(maxlen=512)   # (t, pan, tilt)
+        self.cmd_tilt = 0.0
         self.arrived = threading.Event()
         self.lock = threading.Lock()
         self._scan_t0 = None
@@ -51,32 +53,34 @@ class LauncherLink:
                 continue
             if line.startswith("P,"):
                 try:
-                    pan = float(line[2:])
+                    v = [float(x) for x in line[2:].split(",")]
                 except ValueError:
                     continue
+                pan, tilt = v[0], (v[1] if len(v) > 1 else self.cmd_tilt)
                 with self.lock:
-                    self.hist.append((time.monotonic(), pan))
+                    self.hist.append((time.monotonic(), pan, tilt))
                 self.has_feedback = True
             elif line == "D":
                 self.arrived.set()
 
-    def pan_at(self, t):
-        """Pan angle at monotonic time t (interpolated, unwrapped)."""
+    def pose_at(self, t):
+        """(pan, tilt) at monotonic time t, interpolated."""
         with self.lock:
             h = list(self.hist)
         if not h:
             if self._scan_t0 is None:
-                return 0.0
-            return ((t - self._scan_t0) * self.scan_speed) % 360.0
+                return 0.0, self.cmd_tilt
+            return ((t - self._scan_t0) * self.scan_speed) % 360.0, self.cmd_tilt
         ts = [x[0] for x in h]
         i = bisect.bisect_left(ts, t)
         if i <= 0:
-            return h[0][1]
+            return h[0][1], h[0][2]
         if i >= len(h):
-            return h[-1][1]
-        (t0, p0), (t1, p1) = h[i - 1], h[i]
+            return h[-1][1], h[-1][2]
+        (t0, p0, q0), (t1, p1, q1) = h[i - 1], h[i]
+        k = (t - t0) / max(t1 - t0, 1e-6)
         dp = (p1 - p0 + 180.0) % 360.0 - 180.0
-        return (p0 + dp * (t - t0) / max(t1 - t0, 1e-6)) % 360.0
+        return (p0 + dp * k) % 360.0, q0 + (q1 - q0) * k
 
     # ---------- send ----------
     def _send(self, s):
@@ -87,15 +91,18 @@ class LauncherLink:
         except serial.SerialException as e:
             print(f"[Serial Error] {e}")
 
-    def scan(self):
+    def scan(self, tilt=0.0):
+        self.cmd_tilt = tilt
         self._scan_t0 = time.monotonic()
-        self._send("S")
+        self._send(f"S,{tilt:.2f}")
 
     def goto(self, az, el):
         self.arrived.clear()
+        self.cmd_tilt = el
         self._send(f"G,{az:.2f},{el:.2f}")
 
     def adjust(self, dpan, dtilt):
+        self.cmd_tilt += dtilt
         self._send(f"A,{dpan:.2f},{dtilt:.2f}")
 
     def fire(self):

@@ -48,6 +48,10 @@ FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
 # Launcher / scan
 SCAN_DEG_PER_S = 60.0        # only used if the Arduino sends no P,<pan> lines
 SCAN_TURN_DEG = 365.0        # a little over one turn so the seam is covered
+# Tilt rows scanned one after another. Camera VFOV is 48.8 deg, so rows
+# ~40 deg apart overlap a little. One row [0.0] if all cups fit in the view.
+SCAN_TILTS = [-25.0, 15.0]
+ROW_SETTLE_S = 0.6           # time to move tilt between rows
 AIM_TOL_DEG = 0.7            # fire when |error| below this on both axes
 AIM_GAIN = 0.8               # fraction of the measured error sent per step
 AIM_SETTLE_S = 0.15          # wait after each correction (motion blur)
@@ -90,7 +94,7 @@ def add_colors(frame, dets):
         d["color"] = cup_color(hsv, d["xyxy"])
 
 
-def draw(frame, dets, pan):
+def draw(frame, dets, pan, tilt):
     vis = frame.copy()
     cv2.drawMarker(vis, (int(CENTER_X), int(CENTER_Y)), (255, 255, 255),
                    cv2.MARKER_CROSS, 20, 1)
@@ -100,7 +104,7 @@ def draw(frame, dets, pan):
         cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 200, 0), 1)
         cv2.putText(vis, f"{d['conf']:.2f} h:{'-' if hue is None else int(hue)}",
                     (x1, max(12, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (0, 255, 0), 1)
-    cv2.putText(vis, f"{status['state']} pan:{pan:.1f} {status['info']}", (6, IMG_H - 8),
+    cv2.putText(vis, f"{status['state']} pan:{pan:.1f} tilt:{tilt:.1f} {status['info']}", (6, IMG_H - 8),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.42, (0, 0, 255), 1)
     return vis
 
@@ -125,8 +129,9 @@ def tracker_worker():
 
     scanner = Scanner()
     target = None
+    row = 0
     state, t_state = "SCAN", time.monotonic()
-    link.scan()
+    link.scan(SCAN_TILTS[0])
     t_last_adj = 0.0
     times = []
     t_report = time.monotonic()
@@ -146,19 +151,30 @@ def tracker_worker():
             dets = detector(frame)
             add_colors(frame, dets)
             times.append((time.perf_counter() - t0) * 1000)
-            pan = link.pan_at(t_cap)
+            pan, tilt = link.pose_at(t_cap)
             now = time.monotonic()
 
             if rescan.is_set():
                 rescan.clear()
                 scanner.reset()
-                link.scan()
-                set_state("SCAN")
+                row = 0
+                link.scan(SCAN_TILTS[0])
+                set_state("SCAN", f"row 1/{len(SCAN_TILTS)}")
 
             elif state == "SCAN":
-                travel = scanner.update(pan, dets, calculate_angles, DEG_PER_PX)
-                status["info"] = f"{travel:.0f}/{SCAN_TURN_DEG:.0f}deg cups:{len(scanner.cups())}"
-                if travel >= SCAN_TURN_DEG:
+                if now - t_state < ROW_SETTLE_S:   # tilt still moving to the row
+                    pass
+                else:
+                    travel = scanner.update(pan, dets, calculate_angles, DEG_PER_PX, tilt)
+                    status["info"] = (f"row {row + 1}/{len(SCAN_TILTS)} {travel:.0f}/"
+                                      f"{SCAN_TURN_DEG:.0f}deg cups:{len(scanner.cups())}")
+                if now - t_state >= ROW_SETTLE_S and scanner.travel >= SCAN_TURN_DEG \
+                        and row + 1 < len(SCAN_TILTS):
+                    row += 1
+                    scanner.new_row()
+                    link.scan(SCAN_TILTS[row])
+                    set_state("SCAN", f"row {row + 1}/{len(SCAN_TILTS)}")
+                elif now - t_state >= ROW_SETTLE_S and scanner.travel >= SCAN_TURN_DEG:
                     link.halt()
                     target, why = scanner.pick()
                     for c in scanner.cups():
@@ -186,7 +202,7 @@ def tracker_worker():
                         status["info"] = f"err {ex:+.2f},{ey:+.2f}"
                         if abs(ex) < AIM_TOL_DEG and abs(ey) < AIM_TOL_DEG:
                             link.fire()
-                            set_state("FIRED", f"az {(pan + ex) % 360:.1f}")
+                            set_state("FIRED", f"az {(pan + ex) % 360:.1f} el {tilt + ey:.1f}")
                         else:
                             link.adjust(ex * AIM_GAIN, ey * AIM_GAIN)
                             t_last_adj = now
@@ -194,12 +210,12 @@ def tracker_worker():
                     set_state("IDLE", "aim timeout")
 
             with frame_lock:
-                latest_vis = draw(frame, dets, pan)
+                latest_vis = draw(frame, dets, pan, tilt)
 
             if now - t_report >= REPORT_INTERVAL and times:
                 print(f"[{len(times) / (now - t_report):.1f} FPS] INFER+POST "
                       f"{statistics.fmean(times):.1f}ms (p95 {np.percentile(times, 95):.1f}) "
-                      f"| {state} pan {pan:.1f} | cups {len(dets)}")
+                      f"| {state} pan {pan:.1f} tilt {tilt:.1f} | cups {len(dets)}")
                 times, t_report = [], now
     except Exception as e:
         print(f"[Tracker Error] {type(e).__name__}: {e}")
