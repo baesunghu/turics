@@ -15,6 +15,7 @@ from flask import Flask, Response, render_template_string
 from picamera2 import Picamera2
 
 from turics.color_select import OddCupSelector, cup_color
+from turics.ballistics import Ball, SpeedCalibration, plan_shot
 from turics.detector import FastDetector
 from turics.link import LauncherLink
 from turics.scan import Scanner, fine_aim
@@ -64,6 +65,16 @@ AIM_TIMEOUT_S = 4.0
 GOTO_TIMEOUT_S = 6.0
 EXPOSURE_US = 4000           # short exposure against blur while rotating
 CAPTURE_LAG_S = 0.010        # capture_array() return -> mid-exposure
+
+# Shot (ballistics with air drag, turics/ballistics.py)
+CUP_DIAMETER_M = 0.09        # ultrasonic hits the cup's near wall -> add radius
+CUP_HEIGHT_M = 0.12          # camera aims at the cup's middle; rim is +h/2
+BALL_CD = 0.45               # fit after test shots
+LAUNCH_ANGLES = range(25, 71, 5)
+MIN_ENTRY_DEG = 35.0         # ball must drop into the cup this steeply
+V_MAX = 10.0                 # launcher's maximum ball speed (m/s)
+# measured (launcher command, ball speed m/s) pairs; empty -> send m/s
+SPEED_CAL = []
 
 DEG_PER_PX = HFOV_DEG / IMG_W
 
@@ -118,6 +129,29 @@ def draw(frame, dets, pan, tilt):
 # ============================================================
 
 rescan = threading.Event()
+ball = Ball(cd=BALL_CD)
+speed_cal = SpeedCalibration(SPEED_CAL) if len(SPEED_CAL) >= 2 else None
+
+
+def plan_and_tilt(az, el):
+    """Camera is centred on the cup: measure distance, solve the shot, tilt to
+    the launch angle. Returns {'command', 'info'} or None."""
+    d = link.measure()
+    if d is None:
+        print("[Shot] no ultrasonic reading")
+        return None
+    d += CUP_DIAMETER_M / 2
+    shot = plan_shot(d, el, ball, LAUNCH_ANGLES, MIN_ENTRY_DEG, V_MAX,
+                     aim_offset_y=CUP_HEIGHT_M / 2)
+    if shot is None:
+        print(f"[Shot] no solution for D={d:.2f} m el={el:+.1f}")
+        return None
+    cmd = speed_cal.command_for(shot["v0"]) if speed_cal else shot["v0"]
+    info = (f"D {d:.2f}m el {el:+.1f} -> launch {shot['theta_deg']:.0f}deg "
+            f"{shot['v0']:.2f}m/s (cmd {cmd:.1f}) entry {shot['entry_deg']:.0f}deg")
+    print("[Shot]", info)
+    link.goto(az, shot["theta_deg"])
+    return {"command": cmd, "info": info}
 
 
 def tracker_worker():
@@ -141,6 +175,7 @@ def tracker_worker():
     state, t_state = "SCAN", time.monotonic()
     link.scan(SCAN_TILTS[0])
     t_last_adj = 0.0
+    shot_cmd = 0.0
     times = []
     t_report = time.monotonic()
 
@@ -200,6 +235,13 @@ def tracker_worker():
                     set_state("AIM")
                     t_last_adj = now
 
+            elif state == "SHOOT":
+                # wait until the launcher reached the launch angle, then fire
+                if link.arrived.is_set() or now - t_state > GOTO_TIMEOUT_S \
+                        or (not link.has_feedback and now - t_state > 1.0):
+                    link.fire(shot_cmd)
+                    set_state("FIRED", status["info"])
+
             elif state == "AIM":
                 if now - t_last_adj >= AIM_SETTLE_S:
                     err = fine_aim(dets, target.feature, calculate_angles)
@@ -209,8 +251,12 @@ def tracker_worker():
                         ex, ey = err
                         status["info"] = f"err {ex:+.2f},{ey:+.2f}"
                         if abs(ex) < AIM_TOL_DEG and abs(ey) < AIM_TOL_DEG:
-                            link.fire()
-                            set_state("FIRED", f"az {(pan + ex) % 360:.1f} el {tilt + ey:.1f}")
+                            shot = plan_and_tilt(pan + ex, tilt + ey)
+                            if shot is None:
+                                set_state("IDLE", "no valid shot")
+                            else:
+                                set_state("SHOOT", shot["info"])
+                                shot_cmd = shot["command"]
                         else:
                             link.adjust(ex * AIM_GAIN, ey * AIM_GAIN)
                             t_last_adj = now

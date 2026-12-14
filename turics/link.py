@@ -7,7 +7,9 @@ Protocol (one ASCII line each, '\\n' terminated)
                       at a constant speed (Pi sends H when the turn is done)
     G,<az>,<el>       go to absolute pan azimuth / tilt (deg) and hold
     A,<dpan>,<dtilt>  relative correction (deg), for fine aiming
-    F                 fire one ball
+    U                 measure ultrasonic distance now
+    F,<speed>         fire one ball at this launcher command (after
+                      SpeedCalibration; m/s if not calibrated)
     H                 halt
 
   fixed mode (camera does not move), every frame:
@@ -17,6 +19,7 @@ Protocol (one ASCII line each, '\\n' terminated)
   Arduino -> Pi
     P,<pan>,<tilt>    current pan and tilt angles (deg), >= 50 Hz
     D                 arrived at the G target
+    R,<cm>            ultrasonic distance (reply to U)
 
 If the Arduino never sends P lines, the pan angle is estimated from time
 (constant scan speed SCAN_DEG_PER_S, starting at 0 when S was sent).
@@ -35,6 +38,8 @@ class LauncherLink:
         self.hist = deque(maxlen=512)   # (t, pan, tilt)
         self.cmd_tilt = 0.0
         self.arrived = threading.Event()
+        self.range_evt = threading.Event()
+        self.range_cm = None
         self.lock = threading.Lock()
         self._scan_t0 = None
         self.has_feedback = False
@@ -66,6 +71,12 @@ class LauncherLink:
                 self.has_feedback = True
             elif line == "D":
                 self.arrived.set()
+            elif line.startswith("R,"):
+                try:
+                    self.range_cm = float(line[2:])
+                    self.range_evt.set()
+                except ValueError:
+                    pass
 
     def pose_at(self, t):
         """(pan, tilt) at monotonic time t, interpolated."""
@@ -109,8 +120,21 @@ class LauncherLink:
         self.cmd_tilt += dtilt
         self._send(f"A,{dpan:.2f},{dtilt:.2f}")
 
-    def fire(self):
-        self._send("F")
+    def measure(self, samples=5, timeout=1.0):
+        """Median of several ultrasonic readings in metres, or None."""
+        vals = []
+        for _ in range(samples):
+            self.range_evt.clear()
+            self._send("U")
+            if self.range_evt.wait(timeout / samples) and self.range_cm and self.range_cm > 0:
+                vals.append(self.range_cm / 100.0)
+        if not vals:
+            return None
+        vals.sort()
+        return vals[len(vals) // 2]
+
+    def fire(self, command):
+        self._send(f"F,{command:.2f}")
 
     def halt(self):
         self._send("H")
