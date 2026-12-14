@@ -38,6 +38,8 @@ def main():
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--freeze", type=int, default=10,
+                    help="freeze first N layers (10 = backbone); use 0 with --act relu")
     ap.add_argument("--name", default="cup_relu_256")
     ap.add_argument("--project", default="runs/cup")
     a = ap.parse_args()
@@ -48,8 +50,10 @@ def main():
         data=a.data, imgsz=a.imgsz, epochs=a.epochs, batch=a.batch,
         device=a.device, workers=a.workers, project=a.project, name=a.name,
         exist_ok=True, plots=False,
-        # small dataset: keep LR moderate, strong colour aug off (colour is our cue)
-        lr0=0.005, warmup_epochs=1, cos_lr=True, close_mosaic=5,
+        # colour is our cue -> no hue augmentation
+        # small dataset: gentle SGD, frozen backbone keeps the COCO features
+        optimizer="SGD", lr0=0.002, momentum=0.9, warmup_epochs=0.5,
+        warmup_bias_lr=0.0, freeze=a.freeze, cos_lr=True, close_mosaic=5,
         hsv_h=0.0, hsv_s=0.3, hsv_v=0.3,
         patience=15,
     )
