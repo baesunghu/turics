@@ -9,6 +9,9 @@ Two modes
   * target colour known  (TARGET_HSV set)  -> closest cup to that colour
   * unknown              (TARGET_HSV None) -> cup farthest from the median
                                               colour of all cups (outlier)
+Unknown colour: once the odd cup has been found clearly (>=3 cups) for
+`learn_frames` consecutive frames, its colour is memorised and used like a
+known target, so tracking still works when only 1-2 cups are visible.
 A temporal term keeps the choice stable: the cup near the previous target gets
 a bonus, so lighting flicker does not make the target jump.
 """
@@ -49,13 +52,18 @@ def _feature(c):
 
 class OddCupSelector:
     def __init__(self, target_hsv=None, min_margin=0.08, stick_px=40.0,
-                 stick_bonus=0.06):
+                 stick_bonus=0.06, learn_frames=15, learn_rate=0.05):
         """target_hsv: (hue_deg 0..360, sat 0..1, val 0..1) or None."""
         self.target = _feature(target_hsv) if target_hsv is not None else None
         self.min_margin = min_margin
         self.stick_px = stick_px
         self.stick_bonus = stick_bonus
         self.prev = None  # previous target centre
+        self.learn_frames = learn_frames
+        self.learn_rate = learn_rate
+        self.fixed_target = target_hsv is not None
+        self._streak = 0
+        self._acc = None
 
     def select(self, frame_bgr, dets):
         """Return (det or None, list of per-det scores). Adds det['color']."""
@@ -69,7 +77,8 @@ class OddCupSelector:
             feats.append(_feature(d["color"]))
         feats = np.array(feats)
 
-        if self.target is not None:
+        learned = self.target is not None and not self.fixed_target
+        if self.target is not None and (self.fixed_target or len(dets) < 3):
             score = -np.linalg.norm(feats - self.target, axis=1)  # closer = better
         elif len(dets) >= 3:
             score = np.linalg.norm(feats - np.median(feats, 0), axis=1)
@@ -90,13 +99,30 @@ class OddCupSelector:
 
         order = np.argsort(-score)
         best = int(order[0])
-        # in outlier mode, require the winner to stand out
-        if self.target is None and len(dets) >= 3:
-            runner = score[order[1]]
-            if score[best] - runner < self.min_margin and self.prev is None:
+        outlier = not self.fixed_target and len(dets) >= 3
+        if outlier:
+            clear = score[best] - score[order[1]] >= self.min_margin
+            if not clear and self.prev is None:
+                self._streak = 0
                 return None, score.tolist()
-        if self.target is not None and -score[best] > 0.5:  # nothing near target colour
+            if clear:
+                self._learn(feats[best])
+        elif self.target is not None and -score[best] > (0.5 if not learned else 0.25):  # nothing near target colour
             self.prev = None
             return None, score.tolist()
         self.prev = dets[best]["center"]
         return dets[best], score.tolist()
+
+    def _learn(self, f):
+        """Memorise the odd cup's colour after a stable streak, then track it."""
+        self._streak += 1
+        self._acc = f if self._acc is None else 0.8 * self._acc + 0.2 * f
+        if self._streak >= self.learn_frames:
+            self.target = self._acc.copy() if self.target is None else \
+                (1 - self.learn_rate) * self.target + self.learn_rate * f
+
+    def reset(self):
+        """Forget the learned colour (e.g. when the cups are swapped)."""
+        if not self.fixed_target:
+            self.target = None
+        self._streak, self._acc, self.prev = 0, None, None
