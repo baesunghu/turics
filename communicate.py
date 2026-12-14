@@ -44,6 +44,12 @@ SERIAL_BAUD = 115200
 
 JPEG_QUALITY = 80
 
+USE_INT8 = True
+
+CAMERA_FPS = 60
+
+STREAM_FPS = 15
+
 REPORT_INTERVAL = 1.0
 
 HFOV_DEG = 62.2
@@ -89,9 +95,19 @@ net = ncnn.Net()
 
 net.opt.num_threads = NCNN_THREADS
 net.opt.use_vulkan_compute = False
+net.opt.use_int8_inference = USE_INT8
+
+if USE_INT8:
+    PARAM_FILE = MODEL_DIR / "model_int8.ncnn.param"
+    BIN_FILE = MODEL_DIR / "model_int8.ncnn.bin"
+    PRECISION = "INT8"
+else:
+    PARAM_FILE = MODEL_DIR / "model.ncnn.param"
+    BIN_FILE = MODEL_DIR / "model.ncnn.bin"
+    PRECISION = "FP32"
 
 ret = net.load_param(
-    str(MODEL_DIR / "model.ncnn.param")
+    str(PARAM_FILE)
 )
 
 if ret != 0:
@@ -100,7 +116,7 @@ if ret != 0:
     )
 
 ret = net.load_model(
-    str(MODEL_DIR / "model.ncnn.bin")
+    str(BIN_FILE)
 )
 
 if ret != 0:
@@ -108,7 +124,7 @@ if ret != 0:
         f"load_model failed: {ret}"
     )
 
-print("[NCNN] Model loaded")
+print(f"[NCNN] Model loaded ({PRECISION}: {PARAM_FILE.name})")
 print(f"[NCNN] Input: {INFER_SIZE}x{INFER_SIZE}")
 print(f"[NCNN] Classes: {NUM_CLASSES}")
 print(f"[NCNN] Threads: {NCNN_THREADS}")
@@ -141,9 +157,29 @@ except Exception as e:
 
 app = Flask(__name__)
 
-frame_lock = threading.Lock()
+# 스레드 사이에서 주고받는 최신 데이터
 
+# 캡처 스레드 -> 추적 루프 : 가장 최신 카메라 사진 1장
+camera_cond = threading.Condition()
+latest_frame = None
+latest_frame_id = 0
+latest_frame_time = 0.0
+
+# 적 루프 -> 시각화 스레드 : 최신 인식 결과
+result_cond = threading.Condition()
+latest_result = None
+latest_result_id = 0
+
+# 시각화 스레드 -> 웹 스트림 : 최신 JPEG
+jpeg_cond = threading.Condition()
 latest_jpeg = None
+latest_jpeg_id = 0
+
+# 웹 화면을 보고 있는 사람 수 (0명이면 그리기/JPEG 생략)
+viewer_lock = threading.Lock()
+viewer_count = 0
+
+stop_event = threading.Event()
 
 HTML_PAGE = """
 <!DOCTYPE html>
@@ -211,12 +247,13 @@ def report_stats(stats, elapsed):
     print("-" * 65)
 
     labels = {
-        "cap": "CAP",
+        "cap": "WAIT",    # 새 사진을 기다린 시간 (0에 가까워야 정상)
         "pre": "PRE",
         "infer": "INF",
         "post": "POST",
-        "enc": "ENC",
-        "total": "TOTAL"
+        "send": "SEND",   # 아두이노 시리얼 전송
+        "total": "LOOP",  # 루프 한 바퀴 시간 (1000/LOOP = FPS)
+        "age": "AGE"      # 사진 도착 -> 각도 전송까지 = 실제 지연
     }
 
     for key, label in labels.items():
@@ -242,8 +279,9 @@ def new_stats():
         "pre": [],
         "infer": [],
         "post": [],
-        "enc": [],
-        "total": []
+        "send": [],
+        "total": [],
+        "age": []
     }
 
 
@@ -282,6 +320,10 @@ def preprocess(frame):
         pad_y:pad_y + new_h,
         pad_x:pad_x + new_w
     ] = resized
+
+    # Picamera2 "RGB888" 은 메모리상 B,G,R 순서 -> YOLO 입력용 RGB 로 변환
+    # (INT8 보정 데이터도 RGB 로 만들었으므로 순서를 맞춰야 함)
+    canvas = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
     # HWC -> CHW
     chw = canvas.transpose(2, 0, 1)
@@ -601,12 +643,116 @@ def draw_detections(frame, detections):
 
 
 # ============================================================
-# 11. Tracker Worker
+# 11. Capture Thread
+# ============================================================
+# 카메라에서 사진을 계속 받아 가장 최신 1장만 보관
+# 추적 루프는 사진이 찍힐 때까지 기다리지 않고 바로 최신 사진을 가져간다.
+
+def capture_worker(camera):
+
+    global latest_frame, latest_frame_id, latest_frame_time
+
+    while not stop_event.is_set():
+
+        try:
+            frame = camera.capture_array()
+        except Exception as e:
+            print(f"[Capture Error] {type(e).__name__}: {e}")
+            stop_event.set()
+            break
+
+        arrived = time.perf_counter()
+
+        with camera_cond:
+            latest_frame = frame
+            latest_frame_id += 1
+            latest_frame_time = arrived
+            camera_cond.notify_all()
+
+
+def wait_new_frame(last_id, timeout=1.0):
+    """last_id 보다 새 사진이 생길 때까지 기다린 뒤 (id, frame, 도착시각) 반환"""
+
+    with camera_cond:
+
+        camera_cond.wait_for(
+            lambda: latest_frame_id != last_id or stop_event.is_set(),
+            timeout=timeout
+        )
+
+        if stop_event.is_set() or latest_frame_id == last_id:
+            return None
+
+        return latest_frame_id, latest_frame, latest_frame_time
+
+
+# ============================================================
+# 12. Visualization Thread
+# ============================================================
+# 박스 그리기 + JPEG 변환은 보는용이라 조준 루프에서 빼서 이 스레드에서 따로 처리한다.
+
+def visual_worker():
+
+    global latest_jpeg, latest_jpeg_id
+
+    last_id = 0
+    last_encode = 0.0
+    min_interval = 1.0 / STREAM_FPS
+
+    while not stop_event.is_set():
+
+        with result_cond:
+
+            result_cond.wait_for(
+                lambda: latest_result_id != last_id or stop_event.is_set(),
+                timeout=1.0
+            )
+
+            if stop_event.is_set() or latest_result_id == last_id:
+                continue
+
+            last_id = latest_result_id
+            frame, detections = latest_result
+
+        # 웹 화면을 보는 사람이 없으면 그리지 않는다
+        with viewer_lock:
+            watching = viewer_count > 0
+
+        if not watching:
+            continue
+
+        # 화면 갱신 속도 제한 (STREAM_FPS)
+        now = time.perf_counter()
+
+        if now - last_encode < min_interval:
+            continue
+
+        last_encode = now
+
+        vis = draw_detections(frame, detections)
+
+        ok, buffer = cv2.imencode(
+            ".jpg",
+            vis,
+            [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
+        )
+
+        if not ok:
+            continue
+
+        with jpeg_cond:
+            latest_jpeg = buffer.tobytes()
+            latest_jpeg_id += 1
+            jpeg_cond.notify_all()
+
+
+# ============================================================
+# 13. Tracker Worker
 # ============================================================
 
 def tracker_worker():
 
-    global latest_jpeg
+    global latest_result, latest_result_id
 
     camera = Picamera2()
 
@@ -615,10 +761,10 @@ def tracker_worker():
             "size": (IMG_W, IMG_H),
             "format": "RGB888"
         },
-        buffer_count=2,
-        queue=True,
+        buffer_count=3,
+        queue=False,  # 미리 쌓아둔 옛날 사진 대신 새로 찍힌 사진을 받는다
         controls={
-            "FrameRate": 30
+            "FrameRate": CAMERA_FPS
         }
     )
 
@@ -627,18 +773,37 @@ def tracker_worker():
 
     time.sleep(1)
 
+    try:
+        sensor = camera.camera_configuration().get("sensor")
+    except Exception:
+        sensor = "unknown"
+
     print(
-        f"[Tracker] Camera: {IMG_W}x{IMG_H}"
+        f"[Tracker] Camera: {IMG_W}x{IMG_H} @ {CAMERA_FPS}fps "
+        f"(sensor: {sensor})"
     )
 
     print(
-        f"[Tracker] NCNN: {INFER_SIZE}x{INFER_SIZE}"
+        f"[Tracker] NCNN: {INFER_SIZE}x{INFER_SIZE} ({PRECISION})"
     )
+
+    capture_thread = threading.Thread(
+        target=capture_worker,
+        args=(camera,),
+        daemon=True
+    )
+
+    capture_thread.start()
 
     try:
 
         # Warm-up
-        warmup_frame = camera.capture_array()
+        got = wait_new_frame(0, timeout=3.0)
+
+        if got is None:
+            raise RuntimeError("No camera frame")
+
+        last_id, warmup_frame, _ = got
 
         warmup_input, _, _, _ = preprocess(
             warmup_frame
@@ -654,26 +819,33 @@ def tracker_worker():
         )
 
         stats = new_stats()
+        skipped = 0
 
         report_start = time.perf_counter()
         report_time = time.monotonic()
 
-        while True:
+        while not stop_event.is_set():
 
             total_start = time.perf_counter()
 
-            # A. Capture
-
+            # 최신 사진 가져오기 (기다린 시간만 측정)
             t0 = time.perf_counter()
 
-            frame = camera.capture_array()
+            got = wait_new_frame(last_id)
+
+            if got is None:
+                continue
+
+            frame_id, frame, frame_time = got
+
+            skipped += frame_id - last_id - 1
+            last_id = frame_id
 
             cap_ms = (
                 time.perf_counter() - t0
             ) * 1000
 
             # B. Preprocess
-
             t0 = time.perf_counter()
 
             input_data, scale, pad_x, pad_y = preprocess(
@@ -685,7 +857,6 @@ def tracker_worker():
             ) * 1000
 
             # C. Inference
-
             t0 = time.perf_counter()
 
             predictions = ncnn_inference(
@@ -696,8 +867,7 @@ def tracker_worker():
                 time.perf_counter() - t0
             ) * 1000
 
-            # D. Postprocess
-
+            # D. Postprocess (그리기는 시각화 스레드로 이동)
             t0 = time.perf_counter()
 
             detections = postprocess(
@@ -707,21 +877,16 @@ def tracker_worker():
                 pad_y
             )
 
-            vis = draw_detections(
-                frame,
-                detections
-            )
-
             post_ms = (
                 time.perf_counter() - t0
             ) * 1000
 
-            # E. Serial
+            # 후처리 직후 가장 먼저 전송
+            t0 = time.perf_counter()
 
             if detections and ser is not None:
 
                 best = detections[0]
-
                 cx, cy, _, _ = best["xywh"]
 
                 angle_x, angle_y = calculate_angles(
@@ -730,54 +895,36 @@ def tracker_worker():
                 )
 
                 try:
-
                     ser.write(
                         f"{angle_x:.2f},{angle_y:.2f}\n".encode()
                     )
-
                 except serial.SerialException as e:
-
                     print(f"[Serial Error] {e}")
 
-            # F. JPEG
+            sent_time = time.perf_counter()
 
-            t0 = time.perf_counter()
+            send_ms = (sent_time - t0) * 1000
 
-            ok, buffer = cv2.imencode(
-                ".jpg",
-                vis,
-                [
-                    cv2.IMWRITE_JPEG_QUALITY,
-                    JPEG_QUALITY
-                ]
-            )
+            # 시각화 스레드에 결과 넘기기
+            with result_cond:
+                latest_result = (frame, detections)
+                latest_result_id += 1
+                result_cond.notify_all()
 
-            if ok:
-
-                with frame_lock:
-                    latest_jpeg = buffer.tobytes()
-
-            enc_ms = (
-                time.perf_counter() - t0
-            ) * 1000
-
-            # G. Total
-
-            total_ms = (
-                time.perf_counter() - total_start
-            ) * 1000
+            # G. Total / Age
+            total_ms = (sent_time - total_start) * 1000
+            age_ms = (sent_time - frame_time) * 1000
 
             # H. Statistics
-
             stats["cap"].append(cap_ms)
             stats["pre"].append(pre_ms)
             stats["infer"].append(infer_ms)
             stats["post"].append(post_ms)
-            stats["enc"].append(enc_ms)
+            stats["send"].append(send_ms)
             stats["total"].append(total_ms)
+            stats["age"].append(age_ms)
 
             # I. Report
-
             now = time.monotonic()
 
             if now - report_time >= REPORT_INTERVAL:
@@ -791,6 +938,8 @@ def tracker_worker():
                     elapsed
                 )
 
+                print(f"Skipped frames: {skipped}")
+
                 if detections:
 
                     best = detections[0]
@@ -802,23 +951,25 @@ def tracker_worker():
                     )
 
                 else:
-
                     print(
                         "Latest Detection: None"
                     )
 
                 stats = new_stats()
+                skipped = 0
 
                 report_start = time.perf_counter()
                 report_time = now
 
     except Exception as e:
-
         print(
             f"[Tracker Error] {type(e).__name__}: {e}"
         )
 
     finally:
+
+        stop_event.set()
+        capture_thread.join(timeout=1.0)
 
         camera.stop()
         camera.close()
@@ -830,12 +981,11 @@ def tracker_worker():
 
 
 # ============================================================
-# 12. Flask
+# 14. Flask
 # ============================================================
 
 @app.route("/")
 def index():
-
     return render_template_string(
         HTML_PAGE
     )
@@ -846,21 +996,42 @@ def video_feed():
 
     def generate():
 
-        while True:
+        global viewer_count
 
-            with frame_lock:
-                data = latest_jpeg
+        with viewer_lock:
+            viewer_count += 1
 
-            if data is None:
-                time.sleep(0.02)
-                continue
+        last_id = 0
 
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n"
-                + data
-                + b"\r\n"
-            )
+        try:
+
+            while not stop_event.is_set():
+
+                # 새 JPEG 가 생길 때까지 기다렸다가 그때만 보낸다
+                with jpeg_cond:
+
+                    jpeg_cond.wait_for(
+                        lambda: latest_jpeg_id != last_id or stop_event.is_set(),
+                        timeout=1.0
+                    )
+
+                    if latest_jpeg_id == last_id:
+                        continue
+
+                    last_id = latest_jpeg_id
+                    data = latest_jpeg
+
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n"
+                    + data
+                    + b"\r\n"
+                )
+
+        finally:
+
+            with viewer_lock:
+                viewer_count -= 1
 
     return Response(
         generate(),
@@ -871,7 +1042,7 @@ def video_feed():
 
 
 # ============================================================
-# 13. Main
+# 15. Main
 # ============================================================
 
 if __name__ == "__main__":
@@ -881,10 +1052,15 @@ if __name__ == "__main__":
         daemon=True
     )
 
+    visual = threading.Thread(
+        target=visual_worker,
+        daemon=True
+    )
+
     worker.start()
+    visual.start()
 
     try:
-
         app.run(
             host="0.0.0.0",
             port=5000,
@@ -893,5 +1069,8 @@ if __name__ == "__main__":
         )
 
     except KeyboardInterrupt:
-
         print("[Main] Interrupted")
+
+    finally:
+        stop_event.set()
+        worker.join(timeout=3.0)
