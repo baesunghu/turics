@@ -1,0 +1,12 @@
+format: raw_head
+imgsz:
+- 192
+- 256
+reg_max: 16
+strides:
+- 8
+- 16
+- 32
+act: relu
+names:
+  0: cup
