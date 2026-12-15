@@ -52,6 +52,10 @@ FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
 #          the cups in view and send "T,<angle_x>,<angle_y>" (or "N" if none).
 # "scan" : 360-degree launcher with pan/tilt motors (scan -> aim -> fire).
 MODE = "fixed"                   # [입력] 회전/틸트 장치 있으면 "scan"
+# [조정] 카메라 읽는 방식
+#   "sequential": 새 사진이 찍히면 바로 추론 -> 지연이 가장 짧음 (FPS는 낮을 수 있음)
+#   "threaded"  : 별도 스레드가 계속 받아 두고 최신 사진 사용 -> FPS는 높지만 지연 +8~11ms (PC 시뮬레이션)
+CAPTURE_MODE = "sequential"
 
 # Launcher / scan
 SCAN_DEG_PER_S = 60.0        # [입력] 스캔 회전 속도(deg/s). Arduino가 P,각도를 안 보낼 때만 사용
@@ -105,12 +109,14 @@ class FrameGrabber:
     """Capture thread (from nemong0428/turics fix): keeps only the newest frame,
     so the tracking loop never waits on the camera while inference runs."""
 
-    def __init__(self, cam):
+    def __init__(self, cam, threaded=True):
         self.cam = cam
+        self.threaded = threaded
         self.cond = threading.Condition()
         self.frame, self.t_cap, self.id = None, 0.0, 0
         self.error = None
-        threading.Thread(target=self._run, daemon=True).start()
+        if threaded:
+            threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
         while self.error is None:
@@ -128,6 +134,10 @@ class FrameGrabber:
 
     def get(self, last_id):
         """Block until a frame newer than last_id arrives -> (frame, t_cap, id)."""
+        if not self.threaded:   # sequential: wait for the next exposure, use it at once
+            f = self.cam.capture_array()
+            self.id += 1
+            return f, time.monotonic() - CAPTURE_LAG_S, self.id
         with self.cond:
             while self.id == last_id and self.error is None:
                 self.cond.wait(1.0)
@@ -212,7 +222,10 @@ def tracker_worker():
     time.sleep(1)
     for _ in range(3):
         detector(cam.capture_array())  # warm-up
-    grab = FrameGrabber(cam)
+    if CAPTURE_MODE not in ("sequential", "threaded"):
+        raise ValueError(f"CAPTURE_MODE must be 'sequential' or 'threaded', not {CAPTURE_MODE!r}")
+    grab = FrameGrabber(cam, threaded=CAPTURE_MODE == "threaded")
+    print(f"[Camera] capture mode: {CAPTURE_MODE}")
 
     if MODE == "fixed":
         return fixed_worker(cam, grab)

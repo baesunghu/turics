@@ -26,3 +26,8 @@ yolo11n_cup_relu_ncnn_model/ : PC에서는 SiLU보다 약간 빠르지만 정확
     cd ~/turics && sh bench_models.sh
 SiLU(기본) / ReLU(실험용)를 입력 크기 3종, 스레드 4/3개로 측정.
 communicate.py 는 끄고 실행. 마지막 줄 throttled 가 0x0 이 아니면 발열·전원 부족으로 느려진 결과.
+
+## 카메라 읽는 방식 (communicate.py 의 CAPTURE_MODE)
+- "sequential" (기본): 새 사진이 찍히면 바로 추론. 지연이 가장 짧음.
+- "threaded": 별도 스레드가 계속 받아 두고 최신 사진 사용 (nemong0428 방식). FPS는 높지만
+  PC 시뮬레이션에서 지연이 8~11ms 늘었음. 조준에는 지연이 중요하므로 기본은 sequential.
