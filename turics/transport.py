@@ -9,6 +9,8 @@ for something else (Bluetooth, I2C, a simulator) means writing one class here.
   SimTransport     fake Arduino in software: moves a virtual pan/tilt at
                    limited speed and answers P / D / R like the real one.
   SerialTransport  real USB/UART serial (pyserial).
+  PiPanTransport   pan stepper on Pi GPIO + another transport (Arduino) for
+                   tilt / ultrasonic / fire. Looks like one Arduino to the link.
 """
 import math
 import queue
@@ -174,9 +176,110 @@ class SerialTransport(Transport):
             self.ser.close()
 
 
-def open_transport(port, baud=115200, echo=False, **sim_kw):
+class PiPanTransport(Transport):
+    """Pan on the Pi (turics.pan_stepper.PanStepper), everything else forwarded.
+
+    The inner transport (serial Arduino, "sim" or "dummy") still receives every
+    command; the Arduino uses only the tilt part (see docs/ARDUINO.md).
+    This class answers like one Arduino would:
+      P,<pan from the Pi stepper>,<tilt from the Arduino's P>   at rate_hz
+      D  when the pan arrived AND the Arduino said D (or has no feedback)
+      R  passed through from the Arduino
+    """
+
+    def __init__(self, pan, inner, scan_deg_per_s=60.0, rate_hz=50):
+        self.pan, self.inner = pan, inner
+        self.scan_speed, self.rate_hz = scan_deg_per_s, rate_hz
+        self.connected = True
+        self.tilt = self.tilt_cmd = 0.0
+        self.tilt_feedback = False   # Arduino sent P at least once
+        self.wait_d = False          # a G is in progress
+        self.tilt_done = True
+        self.out = queue.Queue()
+        self.lock = threading.Lock()
+        self._running = True
+        threading.Thread(target=self._inner_reader, daemon=True).start()
+        threading.Thread(target=self._pose_loop, daemon=True).start()
+
+    def write_line(self, line):
+        cmd, _, rest = line.partition(",")
+        try:
+            v = [float(x) for x in rest.split(",")] if rest else []
+        except ValueError:
+            v = []
+        if cmd == "S" and v:
+            self.pan.run(self.scan_speed)
+            with self.lock:
+                self.tilt_cmd = v[0]
+                self.wait_d = False
+        elif cmd == "G" and len(v) >= 2:
+            self.pan.goto(v[0])
+            with self.lock:
+                self.tilt_cmd = v[1]
+                self.wait_d, self.tilt_done = True, False
+        elif cmd == "A" and len(v) >= 2:
+            self.pan.move_by(v[0])
+            with self.lock:
+                self.tilt_cmd = self.tilt_cmd + v[1]
+        elif cmd == "H":
+            self.pan.stop()
+            with self.lock:
+                self.wait_d = False
+        self.inner.write_line(line)
+
+    def _inner_reader(self):
+        while self._running:
+            line = self.inner.read_line()
+            if not line:
+                continue
+            kind, _, rest = line.partition(",")
+            if kind == "P":
+                parts = rest.split(",")
+                try:
+                    t = float(parts[1]) if len(parts) > 1 else None
+                except ValueError:
+                    t = None
+                if t is not None:
+                    with self.lock:
+                        self.tilt, self.tilt_feedback = t, True
+            elif kind == "D":
+                with self.lock:
+                    self.tilt_done = True
+            else:
+                self.out.put(line)        # R and anything else: pass through
+
+    def _pose_loop(self):
+        dt = 1.0 / self.rate_hz
+        while self._running:
+            time.sleep(dt)
+            with self.lock:
+                tilt = self.tilt if self.tilt_feedback else self.tilt_cmd
+                if self.wait_d and self.pan.arrived.is_set() \
+                        and (self.tilt_done or not self.tilt_feedback):
+                    self.wait_d = False
+                    self.out.put("D")
+            self.out.put(f"P,{self.pan.angle():.2f},{tilt:.2f}")
+
+    def read_line(self):
+        try:
+            return self.out.get(timeout=0.05)
+        except queue.Empty:
+            return None
+
+    def close(self):
+        self._running = False
+        self.pan.close()
+        self.inner.close()
+
+
+def open_transport(port, baud=115200, echo=False, pan=None, **sim_kw):
     """port: "dummy" / None -> DummyTransport, "sim" -> SimTransport (fake Arduino),
-    otherwise a serial device; falls back to dummy if it cannot be opened."""
+    otherwise a serial device; falls back to dummy if it cannot be opened.
+    pan: a PanStepper -> pan runs on the Pi, the above carries tilt etc."""
+    if pan is not None:
+        inner = open_transport(port, baud, echo, **sim_kw)
+        print("[Link] pan stepper on Pi GPIO + tilt via the transport above")
+        return PiPanTransport(pan, inner, scan_deg_per_s=sim_kw.get("scan_deg_per_s", 60.0))
     if port == "sim":
         print("[Link] simulated Arduino")
         return SimTransport(echo=echo, **sim_kw)

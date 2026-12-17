@@ -47,6 +47,18 @@ SERIAL_BAUD = 115200             # [입력] Arduino Serial.begin() 값과 같게
 # Arduino 없이: "dummy" = 아무것도 안 보냄 / "sim" = 가짜 Arduino (각도·도착·거리 응답 흉내)
 # 포트를 못 열면 자동으로 dummy. 프로토콜: docs/ARDUINO.md
 SIM_DISTANCE_CM = 300.0          # [조정] "sim"일 때 초음파가 돌려줄 거리(cm)
+
+# Pan stepper driven by the Pi itself (tilt / ultrasonic / fire stay on the Arduino).
+# Wiring and DIP switches: docs/PAN_STEPPER.md. Angle 0 = position at power-on.
+PAN_ON_PI = True                 # [입력] False: 팬도 Arduino가 돌림
+PAN_PUL_GPIO = 18                # [입력] 드라이버 PUL+ (12번 핀)
+PAN_DIR_GPIO = 24                # [입력] 드라이버 DIR+ (18번 핀)
+PAN_ENA_GPIO = None              # [입력] 드라이버 ENA+ 를 연결했으면 25 (22번 핀)
+PAN_MICROSTEP = 8                # [입력] 드라이버 DIP 마이크로스텝 (8 = 1600 pulse/rev)
+PAN_GEAR_RATIO = 4.0             # [입력] 큰 기어 톱니수 / 모터 기어 톱니수 (tools/pan_test.py 로 확인)
+PAN_MAX_DEG_S = 120.0            # [조정] 이동 최고 속도 (턴테이블 기준 deg/s)
+PAN_ACCEL_DEG_S2 = 240.0         # [조정] 가속도. 모터가 탈조(드르륵)하면 낮춤
+PAN_INVERT = False               # [조정] 오른쪽(+) 명령에 왼쪽으로 돌면 True
 LINK_ECHO = False                # [조정] True: Arduino로 보낼 명령을 터미널에 출력 (프로토콜 확인용)
 JPEG_QUALITY = 80
 REPORT_INTERVAL = 1.0
@@ -67,7 +79,7 @@ MODE = "fixed"                   # [입력] 회전/틸트 장치 있으면 "scan
 CAPTURE_MODE = "sequential"
 
 # Launcher / scan
-SCAN_DEG_PER_S = 60.0        # [입력] 스캔 회전 속도(deg/s). Arduino가 P,각도를 안 보낼 때만 사용
+SCAN_DEG_PER_S = 60.0        # [조정] 스캔 회전 속도(deg/s). PAN_ON_PI면 Pi가 이 속도로 돌림
 SCAN_TURN_DEG = 365.0        # a little over one turn so the seam is covered
 # Tilt rows scanned one after another. VFOV is ~20 deg, so rows 16 deg apart
 # overlap a little: [-8, 8] covers about -18..+18 deg (cups near camera height).
@@ -101,10 +113,18 @@ DEG_PER_PX = HFOV_DEG / IMG_W
 # 2. Model / serial
 # ============================================================
 
+# pan stepper process is forked first, before NCNN starts its threads
+pan_motor = None
+if PAN_ON_PI:
+    from turics.pan_stepper import PanStepper
+    pan_motor = PanStepper(pul=PAN_PUL_GPIO, dir=PAN_DIR_GPIO, ena=PAN_ENA_GPIO,
+                           microstep=PAN_MICROSTEP, gear_ratio=PAN_GEAR_RATIO,
+                           max_deg_s=PAN_MAX_DEG_S, accel_deg_s2=PAN_ACCEL_DEG_S2,
+                           invert=PAN_INVERT)
 detector = FastDetector(MODEL_DIR, IN_W, IN_H, conf=CONF, iou=IOU_THRESHOLD,
                         threads=NCNN_THREADS, max_det=MAX_DET, int8=USE_INT8)
 print(f"[NCNN] {MODEL_DIR} {IN_W}x{IN_H} int8={USE_INT8} threads={NCNN_THREADS}")
-link = LauncherLink(open_transport(SERIAL_PORT, SERIAL_BAUD, echo=LINK_ECHO,
+link = LauncherLink(open_transport(SERIAL_PORT, SERIAL_BAUD, echo=LINK_ECHO, pan=pan_motor,
                                    scan_deg_per_s=SCAN_DEG_PER_S, distance_cm=SIM_DISTANCE_CM),
                     SCAN_DEG_PER_S)
 

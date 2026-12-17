@@ -4,6 +4,14 @@ Pi(`communicate.py`)가 보내는 명령을 Arduino가 어떻게 처리해야 �
 Pi 쪽 코드: 메시지 형식 `turics/protocol.py`, 함수 `turics/link.py`, 통신 `turics/transport.py`.
 Arduino 없이 시험할 때는 `communicate.py`에서 `SERIAL_PORT = "sim"`(가짜 Arduino)으로 두면 됩니다.
 
+> **현재 설계: 팬은 Pi가 직접 돌립니다** (`PAN_ON_PI = True`, `docs/PAN_STEPPER.md`).
+> 이 경우 Arduino는 **틸트·초음파·발사만** 담당합니다. 명령은 아래 표 그대로 받되 다음처럼 처리합니다.
+> - `S,<tilt>`: 틸트만 `<tilt>`로 옮깁니다. 팬은 Pi가 돌립니다.
+> - `G,<az>,<el>`: `<el>`만 사용합니다. 틸트가 도착하면 `D`를 보냅니다.
+> - `A,<dpan>,<dtilt>`: `<dtilt>`만 사용합니다.
+> - `P,<pan>,<tilt>`: `<pan>` 자리는 아무 값(예: 0)이나 보내도 됩니다. Pi는 `<tilt>`만 씁니다.
+> - `U`, `F`, `H`는 그대로 처리합니다.
+
 ## 1. 통신 규칙
 
 | 항목 | 값 |
