@@ -44,7 +44,9 @@ MAX_DET = 10
 
 SERIAL_PORT = "/dev/ttyACM0"     # [입력] Arduino 포트 (ls /dev/ttyACM* /dev/ttyUSB*)
 SERIAL_BAUD = 115200             # [입력] Arduino Serial.begin() 값과 같게
-# Arduino 없이 돌릴 때: SERIAL_PORT = "dummy" (포트를 못 열어도 자동으로 dummy)
+# Arduino 없이: "dummy" = 아무것도 안 보냄 / "sim" = 가짜 Arduino (각도·도착·거리 응답 흉내)
+# 포트를 못 열면 자동으로 dummy. 프로토콜: docs/ARDUINO.md
+SIM_DISTANCE_CM = 300.0          # [조정] "sim"일 때 초음파가 돌려줄 거리(cm)
 LINK_ECHO = False                # [조정] True: Arduino로 보낼 명령을 터미널에 출력 (프로토콜 확인용)
 JPEG_QUALITY = 80
 REPORT_INTERVAL = 1.0
@@ -102,7 +104,9 @@ DEG_PER_PX = HFOV_DEG / IMG_W
 detector = FastDetector(MODEL_DIR, IN_W, IN_H, conf=CONF, iou=IOU_THRESHOLD,
                         threads=NCNN_THREADS, max_det=MAX_DET, int8=USE_INT8)
 print(f"[NCNN] {MODEL_DIR} {IN_W}x{IN_H} int8={USE_INT8} threads={NCNN_THREADS}")
-link = LauncherLink(open_transport(SERIAL_PORT, SERIAL_BAUD, echo=LINK_ECHO), SCAN_DEG_PER_S)
+link = LauncherLink(open_transport(SERIAL_PORT, SERIAL_BAUD, echo=LINK_ECHO,
+                                   scan_deg_per_s=SCAN_DEG_PER_S, distance_cm=SIM_DISTANCE_CM),
+                    SCAN_DEG_PER_S)
 
 app = Flask(__name__)
 frame_lock = threading.Lock()
