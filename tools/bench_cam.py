@@ -106,14 +106,14 @@ def main():
     ap.add_argument("--modes", nargs="+", default=["sequential", "threaded"],
                     choices=["sequential", "threaded"])
     ap.add_argument("--seconds", type=float, default=10)
-    ap.add_argument("--fps", type=int, default=40, help="camera FrameRate")
+    ap.add_argument("--fps", type=int, default=60, help="camera FrameRate")
     a = ap.parse_args()
     w, h = map(int, a.size.split("x"))
 
     cam = Picamera2()
     cam.configure(cam.create_video_configuration(
         main={"size": (IMG_W, IMG_H), "format": "RGB888"},
-        sensor={"output_size": (1640, 1232), "bit_depth": 10},  # full FOV, same as communicate.py
+        sensor={"output_size": (640, 480), "bit_depth": 10},  # same as communicate.py SENSOR_SIZE
         buffer_count=2, queue=False, controls={"FrameRate": a.fps}))
     cam.start()
     time.sleep(1)

@@ -27,8 +27,10 @@ from turics.scan import Scanner, fine_aim
 # ============================================================
 
 IMG_W, IMG_H = 320, 240          # camera
-SENSOR_SIZE = (1640, 1232)       # IMX219 2x2 binned full sensor -> HFOV 62.2 / VFOV 48.8 (max ~41 fps)
-CAMERA_FPS = 40
+# IMX219 640x480 mode = 2x2 binned centre crop (1280x960 of 3280x2464) -> ~26.5 x 20 deg.
+# Narrow view so a cup at 3 m is ~13x17 px in the model input (full-FOV 1640x1232 would be ~6x7 px).
+SENSOR_SIZE = (640, 480)         # [조정] 넓게 보려면 (1640, 1232) + HFOV 62.2 / VFOV 48.8 + CAMERA_FPS 40
+CAMERA_FPS = 60
 IN_W, IN_H = 256, 192            # [조정] 모델 입력. 20ms 넘으면 224, 160 (32의 배수)
 
 MODEL_DIR = "yolo11n_cup_ncnn_model"
@@ -44,8 +46,8 @@ SERIAL_BAUD = 115200             # [입력] Arduino Serial.begin() 값과 같게
 JPEG_QUALITY = 80
 REPORT_INTERVAL = 1.0
 
-HFOV_DEG = 62.2                  # [입력] 카메라 가로 시야각 (IMX219 v2 = 62.2)
-VFOV_DEG = 48.8                  # [입력] 카메라 세로 시야각 (IMX219 v2 = 48.8)
+HFOV_DEG = 26.5                  # [입력] 가로 시야각. 640x480 crop 기준 (센서 전체면 62.2)
+VFOV_DEG = 20.0                  # [입력] 세로 시야각. 640x480 crop 기준 (센서 전체면 48.8)
 CENTER_X, CENTER_Y = IMG_W / 2, IMG_H / 2
 FX = CENTER_X / math.tan(math.radians(HFOV_DEG / 2))
 FY = CENTER_Y / math.tan(math.radians(VFOV_DEG / 2))
@@ -62,9 +64,9 @@ CAPTURE_MODE = "sequential"
 # Launcher / scan
 SCAN_DEG_PER_S = 60.0        # [입력] 스캔 회전 속도(deg/s). Arduino가 P,각도를 안 보낼 때만 사용
 SCAN_TURN_DEG = 365.0        # a little over one turn so the seam is covered
-# Tilt rows scanned one after another. Camera VFOV is 48.8 deg, so rows
-# ~40 deg apart overlap a little. One row [0.0] if all cups fit in the view.
-SCAN_TILTS = [-25.0, 15.0]   # [입력] 스캔할 틸트 단. 컵이 한 화면 높이 안이면 [0.0]
+# Tilt rows scanned one after another. VFOV is ~20 deg, so rows 16 deg apart
+# overlap a little: [-8, 8] covers about -18..+18 deg (cups near camera height).
+SCAN_TILTS = [-8.0, 8.0]   # [입력] 스캔할 틸트 단. 컵이 한 화면 높이 안이면 [0.0]
 ROW_SETTLE_S = 0.6           # time to move tilt between rows
 AIM_TOL_DEG = 0.7            # [조정] fire when |error| below this on both axes
 AIM_GAIN = 0.8               # fraction of the measured error sent per step
@@ -218,7 +220,7 @@ def tracker_worker():
     cam = Picamera2()
     cam.configure(cam.create_video_configuration(
         main={"size": (IMG_W, IMG_H), "format": "RGB888"},  # BGR byte order
-        # full-FOV binned mode; the default 640x480 mode is a centre crop (~26.5 x 20 deg)
+        # sensor mode decides the field of view (see SENSOR_SIZE)
         sensor={"output_size": SENSOR_SIZE, "bit_depth": 10},
         buffer_count=2, queue=False,
         controls={"FrameRate": CAMERA_FPS, "ExposureTime": EXPOSURE_US}))
