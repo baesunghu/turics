@@ -27,6 +27,8 @@ from turics.scan import Scanner, fine_aim
 # ============================================================
 
 IMG_W, IMG_H = 320, 240          # camera
+SENSOR_SIZE = (1640, 1232)       # IMX219 2x2 binned full sensor -> HFOV 62.2 / VFOV 48.8 (max ~41 fps)
+CAMERA_FPS = 40
 IN_W, IN_H = 256, 192            # [조정] 모델 입력. 20ms 넘으면 224, 160 (32의 배수)
 
 MODEL_DIR = "yolo11n_cup_ncnn_model"
@@ -216,8 +218,10 @@ def tracker_worker():
     cam = Picamera2()
     cam.configure(cam.create_video_configuration(
         main={"size": (IMG_W, IMG_H), "format": "RGB888"},  # BGR byte order
+        # full-FOV binned mode; the default 640x480 mode is a centre crop (~26.5 x 20 deg)
+        sensor={"output_size": SENSOR_SIZE, "bit_depth": 10},
         buffer_count=2, queue=False,
-        controls={"FrameRate": 60, "ExposureTime": EXPOSURE_US}))
+        controls={"FrameRate": CAMERA_FPS, "ExposureTime": EXPOSURE_US}))
     cam.start()
     time.sleep(1)
     for _ in range(3):
