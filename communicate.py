@@ -31,7 +31,7 @@ IN_W, IN_H = 256, 192            # [조정] 모델 입력. 20ms 넘으면 224, 1
 
 MODEL_DIR = "yolo11n_cup_ncnn_model"
 USE_INT8 = False                 # [조정] tools/quantize_int8.sh 실행 후 True
-NCNN_THREADS = 4
+NCNN_THREADS = 3                 # Pi bench: 4 threads ~290ms vs 3 threads ~50ms (256x192)
 
 CONF = 0.40                      # [조정] 컵 탐지 기준. 오탐 많으면 올림, 놓치면 내림
 IOU_THRESHOLD = 0.45
