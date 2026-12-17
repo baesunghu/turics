@@ -18,6 +18,7 @@ from turics.color_select import OddCupSelector, cup_color
 from turics.ballistics import Ball, SpeedCalibration, TwoWheelLauncher, plan_shot
 from turics.detector import FastDetector
 from turics.link import LauncherLink
+from turics.transport import open_transport
 from turics.scan import Scanner, fine_aim
 
 # ============================================================
@@ -43,6 +44,8 @@ MAX_DET = 10
 
 SERIAL_PORT = "/dev/ttyACM0"     # [입력] Arduino 포트 (ls /dev/ttyACM* /dev/ttyUSB*)
 SERIAL_BAUD = 115200             # [입력] Arduino Serial.begin() 값과 같게
+# Arduino 없이 돌릴 때: SERIAL_PORT = "dummy" (포트를 못 열어도 자동으로 dummy)
+LINK_ECHO = False                # [조정] True: Arduino로 보낼 명령을 터미널에 출력 (프로토콜 확인용)
 JPEG_QUALITY = 80
 REPORT_INTERVAL = 1.0
 
@@ -99,7 +102,7 @@ DEG_PER_PX = HFOV_DEG / IMG_W
 detector = FastDetector(MODEL_DIR, IN_W, IN_H, conf=CONF, iou=IOU_THRESHOLD,
                         threads=NCNN_THREADS, max_det=MAX_DET, int8=USE_INT8)
 print(f"[NCNN] {MODEL_DIR} {IN_W}x{IN_H} int8={USE_INT8} threads={NCNN_THREADS}")
-link = LauncherLink(SERIAL_PORT, SERIAL_BAUD, SCAN_DEG_PER_S)
+link = LauncherLink(open_transport(SERIAL_PORT, SERIAL_BAUD, echo=LINK_ECHO), SCAN_DEG_PER_S)
 
 app = Flask(__name__)
 frame_lock = threading.Lock()
@@ -325,7 +328,7 @@ def tracker_worker():
                                 set_state("SHOOT", shot["info"])
                                 shot_cmd = shot["command"]
                         else:
-                            link.adjust(ex * AIM_GAIN, ey * AIM_GAIN)
+                            link.move_by(ex * AIM_GAIN, ey * AIM_GAIN)
                             t_last_adj = now
                 if state == "AIM" and now - t_state > AIM_TIMEOUT_S:
                     set_state("IDLE", "aim timeout")
@@ -362,11 +365,11 @@ def fixed_worker(cam, grab):
             target, _ = selector.select(frame, dets)   # also fills d["color"]
             times.append((time.perf_counter() - t0) * 1000)
             if target is None:
-                link._send("N")
+                link.no_target()
                 status["info"] = f"cups {len(dets)}: no target"
             else:
                 ax, ay = calculate_angles(*target["center"])
-                link._send(f"T,{ax:.2f},{ay:.2f}")
+                link.target(ax, ay)
                 status["info"] = f"cups {len(dets)} target X:{ax:+.1f} Y:{ay:+.1f}"
             if viewer_count:
                 vis = draw(frame, dets, 0.0, 0.0)

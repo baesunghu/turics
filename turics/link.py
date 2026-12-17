@@ -1,93 +1,87 @@
-"""Serial link to the Arduino that drives the launcher.
+"""Launcher control functions (pan / tilt / fire) on top of the line protocol.
 
-[입력] Arduino 스케치에서 아래 명령을 모두 구현해야 함 (각도 부호: 오른쪽 +, 위 +)
+  turics/protocol.py   message formats (the table the Arduino must implement)
+  turics/transport.py  how lines are carried (serial, or dummy without Arduino)
+  this file            what the rest of the code calls
 
-Protocol (one ASCII line each, '\\n' terminated)
+Movement API (angles in degrees, pan: right +, tilt: up +)
+  scan(tilt)                 start one continuous 360 turn at this tilt
+  goto(az, el)               move to absolute pan / tilt and hold
+  goto_wait(az, el, timeout) goto, then wait for the Arduino's "D" (True/False)
+  move_by(dpan, dtilt)       relative move (fine aiming)
+  halt()                     stop all motion
+  pose() / pose_at(t)        current / past (pan, tilt)
+Other
+  measure()                  ultrasonic distance in metres (median), or None
+  fire(rpm)                  spin wheels to rpm and feed one ball
+  target(ax, ay) / no_target()   fixed-mode per-frame report
 
-  Pi -> Arduino
-    S,<tilt>          start one scan turn at this tilt: rotate continuously
-                      at a constant speed (Pi sends H when the turn is done)
-    G,<az>,<el>       go to absolute pan azimuth / tilt (deg) and hold
-    A,<dpan>,<dtilt>  relative correction (deg), for fine aiming
-    U                 measure ultrasonic distance now
-    F,<rpm>           spin BOTH wheels to this rpm (closed loop), wait until
-                      both are within ~1% and steady, then feed one ball
-    H                 halt
-
-  fixed mode (camera does not move), every frame:
-    T,<ax>,<ay>       odd cup's angle from the image centre (deg, +x right, +y up)
-    N                 no target in view
-
-  Arduino -> Pi
-    P,<pan>,<tilt>    current pan and tilt angles (deg), >= 50 Hz
-    D                 arrived at the G target
-    R,<cm>            ultrasonic distance (reply to U)
-
-If the Arduino never sends P lines, the pan angle is estimated from time
-(constant scan speed SCAN_DEG_PER_S, starting at 0 when S was sent).
+Without pose feedback ("P" lines, e.g. dummy transport) the pose is estimated:
+during a scan pan = speed * elapsed time, otherwise the last commanded angles.
 """
 import bisect
 import threading
 import time
 from collections import deque
 
-import serial
+from turics import protocol as proto
+from turics.transport import open_transport
 
 
 class LauncherLink:
-    def __init__(self, port, baud=115200, scan_deg_per_s=60.0):
+    def __init__(self, transport, scan_deg_per_s=60.0):
+        """transport: a turics.transport.Transport, or a port string ("/dev/ttyACM0", "dummy")."""
+        if isinstance(transport, str) or transport is None:
+            transport = open_transport(transport)
+        self.t = transport
         self.scan_speed = scan_deg_per_s
-        self.hist = deque(maxlen=512)   # (t, pan, tilt)
-        self.cmd_tilt = 0.0
+        self.hist = deque(maxlen=512)   # (t, pan, tilt) from "P" lines
+        self.cmd_pan, self.cmd_tilt = 0.0, 0.0
         self.arrived = threading.Event()
         self.range_evt = threading.Event()
         self.range_cm = None
         self.lock = threading.Lock()
         self._scan_t0 = None
+        self._scan_pan0 = 0.0
         self.has_feedback = False
-        try:
-            self.ser = serial.Serial(port, baud, timeout=0.05, write_timeout=0.1)
-            time.sleep(2)
-            threading.Thread(target=self._reader, daemon=True).start()
-            print("[Serial] Connected")
-        except Exception as e:
-            self.ser = None
-            print(f"[Serial] Disabled: {e}")
+        self._running = True
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    @property
+    def connected(self):
+        return self.t.connected
 
     # ---------- receive ----------
     def _reader(self):
-        while True:
-            try:
-                line = self.ser.readline().decode(errors="ignore").strip()
-            except serial.SerialException:
-                time.sleep(0.1)
+        while self._running:
+            line = self.t.read_line()
+            if not line:
                 continue
-            if line.startswith("P,"):
-                try:
-                    v = [float(x) for x in line[2:].split(",")]
-                except ValueError:
-                    continue
-                pan, tilt = v[0], (v[1] if len(v) > 1 else self.cmd_tilt)
+            msg = proto.parse(line)
+            if msg is None:
+                continue
+            if msg[0] == "pose":
+                pan, tilt = msg[1], (msg[2] if msg[2] is not None else self.cmd_tilt)
                 with self.lock:
                     self.hist.append((time.monotonic(), pan, tilt))
                 self.has_feedback = True
-            elif line == "D":
+            elif msg[0] == "done":
                 self.arrived.set()
-            elif line.startswith("R,"):
-                try:
-                    self.range_cm = float(line[2:])
-                    self.range_evt.set()
-                except ValueError:
-                    pass
+            elif msg[0] == "range":
+                self.range_cm = msg[1]
+                self.range_evt.set()
+
+    def _estimate(self, t):
+        if self._scan_t0 is None:
+            return self.cmd_pan, self.cmd_tilt
+        return (self._scan_pan0 + (t - self._scan_t0) * self.scan_speed) % 360.0, self.cmd_tilt
 
     def pose_at(self, t):
-        """(pan, tilt) at monotonic time t, interpolated."""
+        """(pan, tilt) at monotonic time t, interpolated from feedback or estimated."""
         with self.lock:
             h = list(self.hist)
         if not h:
-            if self._scan_t0 is None:
-                return 0.0, self.cmd_tilt
-            return ((t - self._scan_t0) * self.scan_speed) % 360.0, self.cmd_tilt
+            return self._estimate(t)
         ts = [x[0] for x in h]
         i = bisect.bisect_left(ts, t)
         if i <= 0:
@@ -99,35 +93,51 @@ class LauncherLink:
         dp = (p1 - p0 + 180.0) % 360.0 - 180.0
         return (p0 + dp * k) % 360.0, q0 + (q1 - q0) * k
 
-    # ---------- send ----------
-    def _send(self, s):
-        if self.ser is None:
-            return
-        try:
-            self.ser.write((s + "\n").encode())
-        except serial.SerialException as e:
-            print(f"[Serial Error] {e}")
+    def pose(self):
+        return self.pose_at(time.monotonic())
+
+    # ---------- movement ----------
+    def _send(self, line):
+        self.t.write_line(line)
 
     def scan(self, tilt=0.0):
+        self._scan_pan0 = self.pose()[0]
         self.cmd_tilt = tilt
         self._scan_t0 = time.monotonic()
-        self._send(f"S,{tilt:.2f}")
+        self._send(proto.scan(tilt))
 
     def goto(self, az, el):
+        self._scan_t0 = None
         self.arrived.clear()
-        self.cmd_tilt = el
-        self._send(f"G,{az:.2f},{el:.2f}")
+        self.cmd_pan, self.cmd_tilt = az % 360.0, el
+        self._send(proto.goto(az, el))
 
-    def adjust(self, dpan, dtilt):
+    def goto_wait(self, az, el, timeout=3.0):
+        """goto and block until "D". Returns False on timeout (always False without feedback)."""
+        self.goto(az, el)
+        return self.arrived.wait(timeout)
+
+    def move_by(self, dpan, dtilt):
+        self._scan_t0 = None
+        self.cmd_pan = (self.cmd_pan + dpan) % 360.0
         self.cmd_tilt += dtilt
-        self._send(f"A,{dpan:.2f},{dtilt:.2f}")
+        self._send(proto.move_by(dpan, dtilt))
 
+    adjust = move_by  # old name
+
+    def halt(self):
+        if self._scan_t0 is not None:
+            self.cmd_pan = self.pose()[0]
+        self._scan_t0 = None
+        self._send(proto.halt())
+
+    # ---------- other ----------
     def measure(self, samples=5, timeout=1.0):
         """Median of several ultrasonic readings in metres, or None."""
         vals = []
         for _ in range(samples):
             self.range_evt.clear()
-            self._send("U")
+            self._send(proto.ping())
             if self.range_evt.wait(timeout / samples) and self.range_cm and self.range_cm > 0:
                 vals.append(self.range_cm / 100.0)
         if not vals:
@@ -135,13 +145,16 @@ class LauncherLink:
         vals.sort()
         return vals[len(vals) // 2]
 
-    def fire(self, command):
-        self._send(f"F,{command:.2f}")
+    def fire(self, rpm):
+        self._send(proto.fire(rpm))
 
-    def halt(self):
-        self._send("H")
+    def target(self, ax, ay):
+        self._send(proto.target(ax, ay))
+
+    def no_target(self):
+        self._send(proto.no_target())
 
     def close(self):
-        if self.ser is not None and self.ser.is_open:
-            self.halt()
-            self.ser.close()
+        self.halt()
+        self._running = False
+        self.t.close()
