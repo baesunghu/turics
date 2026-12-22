@@ -64,7 +64,7 @@ for d in pi_real/*/; do echo "$d $(ls "$d/images" | wc -l)"; done
 폴더와 파일 이름을 사람에게 알리세요.
 
 사람이 `pi_real` 폴더를 통째로 학습용 PC로 옮깁니다. 라벨링과 채점은 PC에서 합니다
-(그 도구는 아직 이 저장소에 없습니다). `meta.json`도 꼭 함께 옮겨야 합니다.
+(`tools/label_pi_real.py`, `tools/eval_pi.py`, 사용법은 `README_pi.md` 맨 아래). `meta.json`도 꼭 함께 옮겨야 합니다.
 
 마지막 보고에 넣을 것: 거리별 장수, 컵 종류와 색, 장소와 조명, 오류나 다시 찍은 내용.
 
@@ -94,6 +94,8 @@ for d in pi_real/*/; do echo "$d $(ls "$d/images" | wc -l)"; done
 | `communicate.py` | 본 프로그램. 설정은 맨 위에 모여 있음 |
 | `turics/` | 탐지, 스캔, 조준, 탄도, 통신, 팬 모터 |
 | `tools/capture_set.py` | 시험 사진 촬영 |
+| `tools/label_pi_real.py`, `tools/eval_pi.py` | PC용. 시험 사진 라벨링, 거리별 채점 |
+| `tools/train_big.py`, `tools/make_pi_sim.py`, `tools/make_clean_eval.py`, `tools/eval_ncnn.py` | PC용. 학습과 평가셋 만들기 |
 | `tools/bench_pi.py`, `tools/bench_cam.py` | 추론 속도, 카메라 포함 지연 측정 |
 | `README_pi.md` | Pi 설치와 실행 |
 | `docs/ARDUINO.md` | Pi와 아두이노 사이의 통신 규칙 |

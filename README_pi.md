@@ -17,6 +17,20 @@ Pi에서 (처음 한 번):
 새로 학습한 모델로 바꿀 때: 학습 키트의 out/yolo11n_cup_ncnn_model/ 을
 이 폴더의 yolo11n_cup_ncnn_model/ 에 덮어쓰기.
 
+## 컵 모델 (2026-12-23 교체)
+yolo11n_cup_ncnn_model/ : COCO + Open Images + Objects365 컵 사진 177,694장으로 다시 학습한 모델.
+구조와 입력 크기(256x192)는 그대로라 속도는 이전과 같음 (PC 측정). 이전 모델은 git 기록에 있음.
+
+모의 시험(tools/make_pi_sim.py)에서 컵을 찾은 비율, CONF 0.40:
+
+| 거리 | 1m | 2m | 3m | 4m | 5m | 7m | 컵 없는 화면 오탐 |
+|---|---|---|---|---|---|---|---|
+| 이전 | 60.7% | 25.3% | 12.7% | 4.7% | 0.7% | 0.0% | 1.2% |
+| 새 모델 | 72.0% | 47.3% | 34.7% | 20.0% | 14.0% | 8.7% | 4.5% |
+
+- 오탐도 늘었음. 엉뚱한 것을 자주 잡으면 communicate.py 의 CONF 를 0.5~0.55 로 올릴 것.
+- 공개 사진을 Pi 화면처럼 만든 시험이라 실제 인식률과 다를 수 있음. 실제 값은 아래 시험 사진으로 잴 것.
+
 ## ReLU 모델 (2026-12-15 학습, 실험용)
 yolo11n_cup_relu_ncnn_model/ : PC에서는 SiLU보다 약간 빠르지만 정확도는 낮음 (AP50 0.228 vs 0.287).
 점수가 낮게 나오므로 쓰려면 communicate.py 의 CONF 를 0.25 정도로 낮출 것.
@@ -57,3 +71,8 @@ communicate.py 는 끄고 실행 (카메라는 한 프로그램만 열 수 있�
 저장 위치: pi_real/d1m, d2m, d3m, neg (각각 images/ 와 meta.json). git 에는 올라가지 않음.
 다 찍으면 pi_real 폴더를 통째로 PC로 복사. PC에서 실행하는 예:
     scp -r pi@<Pi주소>:~/turics_bench/pi_real .
+
+PC에서 라벨링과 채점 (pip install ultralytics ncnn opencv-python):
+    python tools/label_pi_real.py pi_real          # 자동 라벨. 컵 수가 안 맞는 사진을 알려 줌
+    python tools/label_pi_real.py pi_real --fix    # 그 사진만 직접 네모 그리기
+    python tools/eval_pi.py pi_real yolo11n_cup_ncnn_model
