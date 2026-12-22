@@ -31,3 +31,29 @@ communicate.py 는 끄고 실행. 마지막 줄 throttled 가 0x0 이 아니면 
 - "sequential" (기본): 새 사진이 찍히면 바로 추론. 지연이 가장 짧음.
 - "threaded": 별도 스레드가 계속 받아 두고 최신 사진 사용 (nemong0428 방식). FPS는 높지만
   PC 시뮬레이션에서 지연이 8~11ms 늘었음. 조준에는 지연이 중요하므로 기본은 sequential.
+
+## 시험 사진 찍기 (실제 환경 인식률 측정용)
+거리를 재 둔 컵 사진을 모으는 도구: tools/capture_set.py
+렌즈 범위와 노출은 communicate.py 의 설정을 그대로 읽어 씀.
+communicate.py 는 끄고 실행 (카메라는 한 프로그램만 열 수 있음).
+
+최신 코드 받기 (저장소를 ~/turics_bench 에 받은 경우):
+    cd ~/turics_bench && git checkout pi-merge && git pull
+
+컵을 카메라에서 줄자로 잰 거리에 하나 두고, 거리마다 한 번씩 실행:
+    python3 tools/capture_set.py --dist 1
+    python3 tools/capture_set.py --dist 2
+    python3 tools/capture_set.py --dist 3
+
+컵을 치우고 (오탐 측정용):
+    python3 tools/capture_set.py --neg --n 50
+
+- 실행하고 5초 뒤부터 1.5초 간격으로 30장. 장수는 --n, 간격(초)은 --every, 첫 장까지 대기(초)는 --delay.
+- 화면에 컵이 2개면 --cups 2 를 붙일 것. 실제 개수와 다르면 PC에서 라벨을 다시 확인해야 함.
+- 사진 사이에 컵 위치·방향·배경을 조금씩 바꿀 것. 같은 사진 30장은 의미가 적음.
+- "very dark" 가 나오면 조명을 켜거나 더 밝은 곳에서 다시 찍을 것.
+- 같은 명령을 다시 실행하면 기존 사진에 추가됨. Ctrl+C 로 멈춰도 찍은 사진은 남음.
+
+저장 위치: pi_real/d1m, d2m, d3m, neg (각각 images/ 와 meta.json). git 에는 올라가지 않음.
+다 찍으면 pi_real 폴더를 통째로 PC로 복사. PC에서 실행하는 예:
+    scp -r pi@<Pi주소>:~/turics_bench/pi_real .
