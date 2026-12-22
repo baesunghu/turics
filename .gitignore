@@ -229,3 +229,8 @@ runs/
 datasets/
 yolo11n-cup-*.yaml
 turics_train_kit.zip
+test_sim.py
+sim_log.txt
+bench_result.txt
+pi_real/
+pi_test/
